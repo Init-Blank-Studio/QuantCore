@@ -4,9 +4,9 @@ __pycache__/
 *.pyo
 .pytest_cache/
 .env
-data/
-reports/
-experiments/
+/data/
+/reports/
+/experiments/
 *.db
 *.db-shm
 *.db-wal

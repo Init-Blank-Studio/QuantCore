@@ -26,7 +26,14 @@ uv run qc export-tax
 uv run qc status
 ```
 
-## Safety Interlocks
+## Safety Interlocks & Risk Semantics
 - Live execution is **disabled by default** (`dry_run=True`); real orders require `live=True` + `confirm_live=True` + `.env` credentials + clean exchange balance/position reconciliation.
+- **Two-Layer Drawdown Protection**:
+  - **Soft Circuit Breaker (`max_trailing_drawdown_pct`, e.g. 25%)**: Flattens all positions and halts for `cooldown_bars_after_halt`, then re-arms by resetting *risk-internal* peak/daily baselines (`PortfolioLedger` reporting fields are never mutated).
+  - **Hard Lifetime Ceiling (`max_hard_drawdown_pct`, default 40%)**: Measured strictly against honest cumulative `ledger.peak_equity_usd`. Never auto-resets after cooldown; triggers `permanent_halt` requiring explicit manual operator override (`clear_permanent_halt`).
+- **Crash-Safe Persistence**: Full ledger, risk state (`halted`, `permanent_halt`, `cooldown_remaining`, `risk_peak_equity`, `bar_counter`), and `pending_targets` persist atomically in SQLite WAL (`engine_state`) and restore automatically on boot.
 - Create a file named `KILL_SWITCH` in `d:\QuantCore` at any time to immediately flatten positions and block all new orders.
 - Never commit `.env`; always disable withdrawal permissions and enable IP whitelisting on BingX API keys.
+
+## Research Governance
+- See `configs/research_freeze.yaml`: `2025-06-08..2026-11-28` is frozen as an opened semi-blind window; `top12` backtests carry 2026 survivorship bias; live forward Paper trading starting `2026-11-29` serves as the true blind test.

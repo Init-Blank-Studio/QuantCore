@@ -59,6 +59,7 @@ def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: li
                 rebalance_deadband_weight=0.05,
                 max_daily_loss_pct=0.99,
                 max_trailing_drawdown_pct=0.99,
+                max_hard_drawdown_pct=0.99,
             ),
             "costs": VenueCostConfig(maker_fee=0.0010, taker_fee=0.0010, slippage_bps=2.0),
         },
@@ -350,6 +351,7 @@ def run_tier_comparison(
     # (10bps fee + 5bps slip, long-only, 0 funding) to Tier 1/2 and Swap rules (5bps fee +
     # 2.5bps slip, long/short, 8h funding) to Tier 3A/3B.
     data_map: dict[str, pd.DataFrame] = {}
+    funding_map: dict[str, pd.DataFrame] = {}
     data_meta: dict[str, Any] = {}
 
     for sym in top12_swap:
@@ -372,6 +374,17 @@ def run_tier_comparison(
                     "end": str(df["timestamp"].iloc[-1])[:10],
                     "gaps": 0,
                 }
+            # Sync or load REAL BingX historical 8h funding rates
+            if sync or not store.funding_path("bingx", sym).exists():
+                feed.sync_funding_history(sym, start_utc=eval_start)
+            fdf = store.load_funding("bingx", sym)
+            if fdf is not None and not fdf.empty:
+                funding_map[sym] = fdf
+                data_meta[sym]["funding_rows"] = int(len(fdf))
+                data_meta[sym]["funding_start"] = str(fdf["timestamp"].iloc[0])[:10]
+                data_meta[sym]["funding_mean_8h_bps"] = round(float(fdf["funding_rate"].mean() * 10_000.0), 3)
+            else:
+                data_meta[sym]["funding_rows"] = 0
         except Exception as exc:
             data_meta[sym] = {"error": str(exc)}
 
@@ -409,7 +422,12 @@ def run_tier_comparison(
                     is_swap=spec["is_swap"],
                     default_funding_rate_8h=costs.funding_rate_8h_default,
                 )
-                res: EngineResult = engine.run_backtest(sub_data, start_utc=s_utc, end_utc=e_utc)
+                res: EngineResult = engine.run_backtest(
+                    sub_data,
+                    start_utc=s_utc,
+                    end_utc=e_utc,
+                    funding_data=funding_map if spec["is_swap"] else None,
+                )
                 m = compute_metrics(res)
                 key = f"{split_name}_{int(cost_mult)}x"
                 tier_entry[key] = {k: v for k, v in m.items() if not k.startswith("_")}
@@ -460,7 +478,8 @@ def run_tier_comparison(
         f"- 生成时间 (UTC): `{report['generated_utc']}`",
         f"- 初始模拟本金: `$1,000` | 最小下单额: `$20`（对齐 BingX `ETH/USDT:USDT` 实测 `$16.47` 门槛）",
         f"- 区间切分: 全段 `{eval_start}..最新` | 样本内 IS `{eval_start}..{is_end}` | 7天净化隔离带 | **真样本外 OOS `{oos_start}..最新`**",
-        f"- 成本口径: 现货 `10bps fee + 5bps slip`；永续合约 `5bps fee + 2.5bps slip + 0.008%/8h funding`",
+        f"- 成本口径: 现货 `10bps fee + 5bps slip`；永续合约 `5bps fee + 2.5bps slip` + **BingX 实盘历史 8h 资金费率**（缺口时段回退 `0.8bps/8h`）",
+        f"- 治理与偏差声明: ① `top12` 币种池按 2026 年市值/流动性选定，2023–2026 回测含**幸存者/后视偏差**（Top-4 `BTC/ETH/SOL/BNB` 偏差较小）；② `2025-06-08..2026-11-28` 已标记为**已开封半盲集**（见 `configs/research_freeze.yaml`），禁止继续拿该段调参；③ 当前 DSR 尚未达到 `0.95`，仅作前推模拟候选，不可直接作为实盘盈利保证。",
         "",
         "## 1. 严格样本外（Purged OOS, 1x 成本 vs 2x 压测）",
         "",

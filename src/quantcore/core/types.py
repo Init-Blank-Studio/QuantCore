@@ -57,6 +57,7 @@ class RiskConfig(BaseModel):
     rebalance_every_n_bars: int = Field(default=1, ge=1)
     max_daily_loss_pct: float = Field(default=0.06, gt=0.0, lt=1.0)
     max_trailing_drawdown_pct: float = Field(default=0.25, gt=0.0, lt=1.0)
+    max_hard_drawdown_pct: float = Field(default=0.40, gt=0.0, lt=1.0)
     cooldown_bars_after_halt: int = Field(default=18, ge=0)
     kill_switch_file: str = "KILL_SWITCH"
 

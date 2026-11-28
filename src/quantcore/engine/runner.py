@@ -90,6 +90,14 @@ class PortfolioEngine:
         self.ledger = PortfolioLedger(risk_config.initial_capital_usd)
         self.pending_targets: dict[str, float] = {}
 
+        # Restore persisted ledger, risk state (halts/cooldowns/peaks/cadence), and pending targets on boot
+        if self.state_db is not None:
+            saved = self.state_db.load_engine_state(self.run_id)
+            if saved is not None:
+                self.ledger.load_state_dict(saved["ledger"])
+                self.risk_manager.load_state_dict(saved["risk"])
+                self.pending_targets = saved["pending_targets"]
+
     def step_bar(
         self,
         *,
@@ -106,11 +114,26 @@ class PortfolioEngine:
             py_ts = py_ts.replace(tzinfo=timezone.utc)
 
         if self.state_db is not None and self.state_db.is_bar_processed(self.run_id, py_ts):
-            # Idempotent skip if restarting on an already-processed bar
-            return self.ledger.snapshots[-1]
+            # Idempotent skip if restarting on an already-processed bar (safe even when snapshots is empty after reboot)
+            if self.ledger.snapshots:
+                return self.ledger.snapshots[-1]
+            eq = self.ledger.equity(close_prices)
+            dd = max(0.0, (self.ledger.peak_equity_usd - eq) / self.ledger.peak_equity_usd) if self.ledger.peak_equity_usd > 0 else 0.0
+            weights = self.ledger.current_weights(close_prices)
+            return PortfolioSnapshot(
+                timestamp=py_ts,
+                equity_usd=eq,
+                cash_usd=self.ledger.cash_usd,
+                gross_exposure=sum(abs(w) for w in weights.values()),
+                net_exposure=sum(weights.values()),
+                drawdown_pct=dd,
+                halted=self.risk_manager.halted,
+                positions={s: p.qty for s, p in self.ledger.positions.items() if abs(p.qty) >= 1e-12},
+                weights=weights,
+            )
 
-        # 1. Execute pending orders at bar t OPEN
-        if self.pending_targets or self.ledger.positions:
+        # 1. Execute pending orders or evaluate active risk guards at bar t OPEN
+        if self.pending_targets or self.ledger.positions or self.risk_manager.halted or self.risk_manager.permanent_halt:
             if reconcile_live:
                 self.broker.reconcile(self.ledger, open_prices)
             decision = self.risk_manager.evaluate(
@@ -135,14 +158,24 @@ class PortfolioEngine:
 
         # 3. Mark-to-market at bar t CLOSE
         snap = self.ledger.mark_to_market(py_ts, close_prices, halted=self.risk_manager.halted)
-        if self.state_db is not None:
-            self.state_db.record_snapshot(self.run_id, snap)
-            self.state_db.mark_bar_processed(self.run_id, py_ts, datetime.now(timezone.utc))
 
         # 4. Compute new target weights using strictly causal history (<= bar t) for bar t+1 OPEN
-        n_cad = self.risk_manager.config.rebalance_every_n_bars
-        if n_cad <= 1 or (self.risk_manager._bar_counter % n_cad == 0):
+        if self.risk_manager.should_compute_next_targets():
             self.pending_targets = self.strategy.compute_targets(causal_history, bar_ts)
+
+        # 5. Atomically persist snapshot, watermark, and full engine/risk state in ONE SQLite transaction
+        if self.state_db is not None:
+            now_utc = datetime.now(timezone.utc)
+            self.state_db.commit_bar_atomic(
+                run_id=self.run_id,
+                bar_ts=py_ts,
+                processed_utc=now_utc,
+                snap=snap,
+                ledger_state=self.ledger.to_state_dict(),
+                risk_state=self.risk_manager.to_state_dict(),
+                pending_targets=self.pending_targets,
+            )
+
         return snap
 
     def run_backtest(

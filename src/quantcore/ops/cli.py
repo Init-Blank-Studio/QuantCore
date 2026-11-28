@@ -55,6 +55,50 @@ def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap") -> None:
     console.print_json(data=res)
 
 
+@app.command("clear-hard-halt")
+def cmd_clear_hard_halt(
+    run_id: str = typer.Option(..., help="Run ID stored in engine_state (e.g. paper_tier3a_balanced_ls_swap)"),
+    db: Path = typer.Option(Path("data/quantcore_live.db"), help="SQLite state DB path"),
+    confirm: bool = typer.Option(False, "--i-accept-hard-halt-reset", help="Explicit confirmation flag"),
+) -> None:
+    """Manually clear a non-resettable permanent drawdown halt after operator review."""
+    if not confirm:
+        console.print("[bold red]Refused:[/bold red] pass --i-accept-hard-halt-reset to confirm manual override.")
+        raise typer.Exit(code=2)
+    sdb = StateDB(db)
+    try:
+        saved = sdb.load_engine_state(run_id)
+        if saved is None:
+            console.print(f"[red]No persisted state found for run_id={run_id} in {db}[/red]")
+            raise typer.Exit(code=1)
+        risk = saved["risk"]
+        if not risk.get("permanent_halt"):
+            console.print(f"[yellow]run_id={run_id} is not in permanent_halt state.[/yellow]")
+            return
+        if not typer.confirm(f"Confirm clearing permanent_halt for {run_id} (reason: {risk.get('halt_reason')})?"):
+            console.print("Cancelled.")
+            raise typer.Exit(code=0)
+        from datetime import datetime, timezone
+
+        cash = float(saved["ledger"].get("cash_usd", 0.0))
+        risk["permanent_halt"] = False
+        risk["halted"] = False
+        risk["halt_reason"] = None
+        risk["cooldown_remaining"] = 0
+        risk["risk_peak_equity"] = cash
+        risk["risk_day_start_equity"] = cash
+        sdb.save_engine_state(
+            run_id=run_id,
+            updated_utc=datetime.now(timezone.utc),
+            ledger_state=saved["ledger"],
+            risk_state=risk,
+            pending_targets=saved["pending_targets"],
+        )
+        console.print(f"[bold green]Cleared permanent_halt for {run_id}.[/bold green]")
+    finally:
+        sdb.close()
+
+
 @app.command("export-tax")
 def cmd_export_tax(
     db: Path = Path("data/quantcore_live.db"),

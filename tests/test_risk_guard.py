@@ -105,10 +105,11 @@ def test_trailing_drawdown_halt_and_kill_switch_flatten(tmp_path: Path) -> None:
     assert dec_ks.orders[0].reason == "kill_switch_flatten"
 
 
-def test_risk_manager_rearms_cleanly_after_cooldown_and_respects_rebalance_cadence(tmp_path: Path) -> None:
+def test_risk_manager_rearms_cleanly_after_cooldown_and_full_rebalance_cycle(tmp_path: Path) -> None:
     cfg = RiskConfig(
         initial_capital_usd=1000.0,
         max_trailing_drawdown_pct=0.20,
+        max_hard_drawdown_pct=0.40,
         cooldown_bars_after_halt=2,
         rebalance_every_n_bars=3,
         min_order_notional_usd=10.0,
@@ -116,8 +117,9 @@ def test_risk_manager_rearms_cleanly_after_cooldown_and_respects_rebalance_caden
     rm = RiskManager(cfg, workspace_root=tmp_path)
     ledger = PortfolioLedger(1000.0)
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    orig_ledger_day_eq = ledger.day_start_equity_usd
 
-    # Trigger halt from $1000 -> $750
+    # Trigger soft halt from $1000 -> $750 (-25% >= 20%, but < 40% hard limit)
     ledger.cash_usd = 750.0
     rm.risk_peak_equity = 1000.0
     d1 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
@@ -128,13 +130,61 @@ def test_risk_manager_rearms_cleanly_after_cooldown_and_respects_rebalance_caden
     d2 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
     assert d2.halted is True
 
-    # Bar 3: cooldown 1 -> 0 -> re-arms cleanly even though cash stayed at $750!
+    # Bar 3: cooldown 1 -> 0 -> re-arms cleanly WITHOUT mutating ledger.day_start_equity_usd!
     d3 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
     assert d3.halted is False
-    assert len(d3.orders) == 1  # _bar_counter == 1 -> rebalance allowed
+    assert ledger.day_start_equity_usd == orig_ledger_day_eq  # Ledger stays honest!
 
-    # Next 2 bars skipped by rebalance_every_n_bars=3
-    d4 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
-    d5 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
-    assert d4.orders == [] and d5.orders == []
+    # Now verify a FULL rebalance_every_n_bars=3 cycle (1 trade -> 2 skipped -> 1 trade again!)
+    rm_cad = RiskManager(cfg, workspace_root=tmp_path)
+    ledger2 = PortfolioLedger(1000.0)
+    assert rm_cad.should_compute_next_targets() is True  # bar_counter=0 => bar 1 will rebalance
+    c1 = rm_cad.evaluate(run_id="cad", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger2, prices={"BTC/USDT": 100.0})
+    assert len(c1.orders) == 1  # Bar 1 trades
+    assert rm_cad.should_compute_next_targets() is False
+
+    c2 = rm_cad.evaluate(run_id="cad", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger2, prices={"BTC/USDT": 100.0})
+    assert c2.orders == []  # Bar 2 skipped
+    assert rm_cad.should_compute_next_targets() is False
+
+    c3 = rm_cad.evaluate(run_id="cad", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger2, prices={"BTC/USDT": 100.0})
+    assert c3.orders == []  # Bar 3 skipped
+    assert rm_cad.should_compute_next_targets() is True  # Next bar (Bar 4) WILL rebalance!
+
+    c4 = rm_cad.evaluate(run_id="cad", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger2, prices={"BTC/USDT": 100.0})
+    assert len(c4.orders) == 1  # Bar 4 trades again -> full cycle verified!
+
+
+def test_hard_lifetime_drawdown_triggers_non_resettable_permanent_halt(tmp_path: Path) -> None:
+    cfg = RiskConfig(
+        initial_capital_usd=1000.0,
+        max_trailing_drawdown_pct=0.20,
+        max_hard_drawdown_pct=0.40,
+        cooldown_bars_after_halt=1,
+        min_order_notional_usd=10.0,
+    )
+    rm = RiskManager(cfg, workspace_root=tmp_path)
+    ledger = PortfolioLedger(1000.0)
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    # Cumulative equity falls to $580 (-42% from honest ledger.peak_equity_usd = 1000)
+    ledger.cash_usd = 580.0
+    rm.risk_peak_equity = 600.0  # Even if soft risk_peak was reset earlier!
+    d1 = rm.evaluate(run_id="hard", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+    assert d1.halted is True
+    assert rm.permanent_halt is True
+    assert "PERMANENT HARD HALT" in (d1.halt_reason or "")
+
+    # Advancing past cooldown MUST NOT auto-re-arm a permanent halt
+    for _ in range(5):
+        d_next = rm.evaluate(run_id="hard", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+        assert d_next.halted is True
+        assert rm.permanent_halt is True
+        assert d_next.orders == []
+
+    # Explicit manual operator override clears permanent_halt cleanly
+    rm.clear_permanent_halt(current_equity=580.0)
+    assert rm.permanent_halt is False
+    assert rm.halted is False
+
 

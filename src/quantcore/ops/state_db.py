@@ -73,6 +73,14 @@ class StateDB:
                 positions_json TEXT NOT NULL,
                 weights_json TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS engine_state (
+                run_id TEXT PRIMARY KEY,
+                updated_utc TEXT NOT NULL,
+                ledger_json TEXT NOT NULL,
+                risk_json TEXT NOT NULL,
+                pending_targets_json TEXT NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -188,6 +196,100 @@ class StateDB:
     def count_fills(self) -> int:
         cur = self.conn.execute("SELECT COUNT(*) FROM fills")
         return int(cur.fetchone()[0])
+
+    def save_engine_state(
+        self,
+        *,
+        run_id: str,
+        updated_utc: datetime,
+        ledger_state: dict,
+        risk_state: dict,
+        pending_targets: dict[str, float],
+    ) -> None:
+        """Atomically persist full ledger + risk + pending targets for crash-safe restarts."""
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO engine_state
+            (run_id, updated_utc, ledger_json, risk_json, pending_targets_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                updated_utc.isoformat(),
+                json.dumps(ledger_state),
+                json.dumps(risk_state),
+                json.dumps(pending_targets),
+            ),
+        )
+        self.conn.commit()
+
+    def commit_bar_atomic(
+        self,
+        *,
+        run_id: str,
+        bar_ts: datetime,
+        processed_utc: datetime,
+        snap: PortfolioSnapshot,
+        ledger_state: dict,
+        risk_state: dict,
+        pending_targets: dict[str, float],
+    ) -> None:
+        """Persist snapshot, engine/risk state, and processed watermark in ONE SQLite transaction."""
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO snapshots
+                (run_id, timestamp, equity_usd, cash_usd, gross_exposure, net_exposure,
+                 drawdown_pct, halted, positions_json, weights_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    snap.timestamp.isoformat(),
+                    snap.equity_usd,
+                    snap.cash_usd,
+                    snap.gross_exposure,
+                    snap.net_exposure,
+                    snap.drawdown_pct,
+                    1 if snap.halted else 0,
+                    json.dumps(snap.positions),
+                    json.dumps(snap.weights),
+                ),
+            )
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO engine_state
+                (run_id, updated_utc, ledger_json, risk_json, pending_targets_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    processed_utc.isoformat(),
+                    json.dumps(ledger_state),
+                    json.dumps(risk_state),
+                    json.dumps(pending_targets),
+                ),
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO processed_bars (run_id, bar_ts, processed_utc) VALUES (?, ?, ?)",
+                (run_id, bar_ts.isoformat(), processed_utc.isoformat()),
+            )
+
+    def load_engine_state(self, run_id: str) -> dict | None:
+        """Restore persisted ledger, risk state, and pending targets on process startup."""
+        cur = self.conn.execute(
+            "SELECT updated_utc, ledger_json, risk_json, pending_targets_json FROM engine_state WHERE run_id = ?",
+            (run_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "updated_utc": str(row[0]),
+            "ledger": json.loads(row[1]),
+            "risk": json.loads(row[2]),
+            "pending_targets": {str(k): float(v) for k, v in json.loads(row[3]).items()},
+        }
 
     def export_german_tax_csv(self, output_path: Path) -> int:
         """Export full fill ledger in clean UTC audit format for German tax reporting."""

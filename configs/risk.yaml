@@ -12,9 +12,10 @@ min_order_notional_usd: 10.0
 rebalance_deadband_weight: 0.04  # Ignore weight drifts smaller than 4%
 
 # Hard drawdown & daily loss circuit breakers
-max_daily_loss_pct: 0.06         # Halt new risk if equity drops > 6% in 1 UTC day
-max_trailing_drawdown_pct: 0.25  # Flatten & halt if peak-to-trough DD >= 25%
-cooldown_bars_after_halt: 18     # ~3 days on 4H bars before re-arming
+max_daily_loss_pct: 0.06         # Soft halt if equity drops > 6% in 1 UTC day
+max_trailing_drawdown_pct: 0.25  # Soft flatten & cooldown halt if DD from risk_peak >= 25%
+max_hard_drawdown_pct: 0.40      # NON-RESETTABLE permanent halt if cumulative DD from ledger.peak >= 40% (manual reset only)
+cooldown_bars_after_halt: 18     # ~3 days on 4H bars before soft re-arming
 
 # Kill switch file path (if file exists, immediately block all new orders)
 kill_switch_file: KILL_SWITCH

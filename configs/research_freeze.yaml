@@ -1,0 +1,34 @@
+# Research Governance & Holdout Freeze Record
+# Created: 2026-11-29 after Opus code/research review (points #5, #6, #9)
+
+windows:
+  in_sample_train:
+    start_utc: "2023-07-01"
+    end_utc: "2025-05-31"
+    status: "open_for_research"
+  purged_embargo:
+    start_utc: "2025-06-01"
+    end_utc: "2025-06-07"
+  semi_blind_holdout:
+    start_utc: "2025-06-08"
+    end_utc: "2026-11-28"
+    status: "FROZEN_OPENED"
+    note: >
+      Already evaluated during initial tier_comparison_v1 prototyping (16 trials logged).
+      Do NOT use this window for iterative parameter selection or tuning going forward.
+  true_blind_forward_paper:
+    start_utc: "2026-11-29"
+    status: "SEALED_LIVE_FORWARD"
+    note: >
+      All future unseen validation happens strictly via real-time SQLite Paper / Canary
+      execution from 2026-11-29 onward.
+
+known_biases:
+  universe_survivorship: >
+    top12_swap in configs/universe.yaml was selected based on 2026 market-cap/liquidity
+    (e.g., SUI launched 2023-05). Backtest results on Top-12 therefore carry survivorship
+    and selection optimism relative to point-in-time historical rankings. Top-4
+    (BTC/ETH/SOL/BNB) were established top-10 assets well before 2023-07.
+  statistical_significance: >
+    No candidate tier has yet cleared Deflated Sharpe Ratio >= 0.95. Treat current
+    metrics as preliminary evidence requiring forward Paper verification before scaling live.

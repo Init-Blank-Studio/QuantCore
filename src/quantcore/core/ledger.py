@@ -197,3 +197,37 @@ class PortfolioLedger:
         if self.day_start_equity_usd <= 0:
             return 0.0
         return max(0.0, (self.day_start_equity_usd - current_equity) / self.day_start_equity_usd)
+
+    def to_state_dict(self) -> dict:
+        """Serialize ledger state for crash-safe persistence."""
+        return {
+            "initial_cash_usd": self.initial_cash_usd,
+            "cash_usd": self.cash_usd,
+            "positions": {
+                sym: {"qty": p.qty, "avg_entry_price": p.avg_entry_price}
+                for sym, p in self.positions.items()
+                if abs(p.qty) >= 1e-12
+            },
+            "total_fees_usd": self.total_fees_usd,
+            "total_funding_usd": self.total_funding_usd,
+            "total_turnover_usd": self.total_turnover_usd,
+            "peak_equity_usd": self.peak_equity_usd,
+            "day_start_utc": self.day_start_utc,
+            "day_start_equity_usd": self.day_start_equity_usd,
+        }
+
+    def load_state_dict(self, data: dict) -> None:
+        """Restore ledger state from persisted snapshot."""
+        self.initial_cash_usd = float(data["initial_cash_usd"])
+        self.cash_usd = float(data["cash_usd"])
+        self.positions = {
+            str(sym): Position(symbol=str(sym), qty=float(v["qty"]), avg_entry_price=float(v["avg_entry_price"]))
+            for sym, v in (data.get("positions") or {}).items()
+            if abs(float(v["qty"])) >= 1e-12
+        }
+        self.total_fees_usd = float(data.get("total_fees_usd", 0.0))
+        self.total_funding_usd = float(data.get("total_funding_usd", 0.0))
+        self.total_turnover_usd = float(data.get("total_turnover_usd", 0.0))
+        self.peak_equity_usd = float(data.get("peak_equity_usd", self.initial_cash_usd))
+        self.day_start_utc = data.get("day_start_utc")
+        self.day_start_equity_usd = float(data.get("day_start_equity_usd", self.initial_cash_usd))
