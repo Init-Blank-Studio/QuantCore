@@ -140,7 +140,7 @@ class BingXFeed:
         """Download historical 8h funding rates for a BingX perpetual swap via backward endTime pagination."""
         self.ensure_markets()
         start_ms = int(pd.Timestamp(start_utc, tz="UTC").timestamp() * 1000)
-        end_cursor = int(datetime.now(timezone.utc).timestamp() * 1000)
+        end_cursor: int | None = None
         records: dict[int, float] = {}
 
         # Merge with any existing cached funding data to avoid re-downloading
@@ -149,14 +149,15 @@ class BingXFeed:
             for ts, rate in zip(existing["timestamp"], existing["funding_rate"]):
                 records[int(pd.Timestamp(ts).timestamp() * 1000)] = float(rate)
 
-        for _ in range(80):  # Up to ~8,000 8h intervals (~7+ years)
-            if end_cursor < start_ms:
+        for page in range(80):  # Up to ~8,000 8h intervals (~7+ years)
+            if end_cursor is not None and end_cursor < start_ms:
                 break
+            req_params = {} if page == 0 else {"endTime": end_cursor}
             try:
                 batch = self.exchange.fetch_funding_rate_history(
                     symbol,
                     limit=limit_per_call,
-                    params={"endTime": end_cursor},
+                    params=req_params,
                 )
             except Exception:
                 break
@@ -175,7 +176,7 @@ class BingXFeed:
                 if ts_i >= start_ms:
                     records[ts_i] = float(rate)
 
-            if min_ts_in_batch is None or min_ts_in_batch >= end_cursor:
+            if min_ts_in_batch is None or (end_cursor is not None and min_ts_in_batch >= end_cursor):
                 break
             if min_ts_in_batch <= start_ms or len(batch) < limit_per_call:
                 break
