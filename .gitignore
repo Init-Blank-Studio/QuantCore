@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.env
+data/
+reports/
+experiments/
+*.db
+*.db-shm
+*.db-wal
+KILL_SWITCH
+.DS_Store

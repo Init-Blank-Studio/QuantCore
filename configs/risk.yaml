@@ -1,0 +1,20 @@
+# Hard Risk Guard Configuration (independent of strategies)
+initial_capital_usd: 1000.0
+
+# Position & exposure caps
+max_single_asset_weight: 0.50
+max_gross_exposure: 1.00       # Set up to 2.0 only in explicit leveraged perp tiers
+max_net_exposure: 1.00
+allow_short: false
+
+# Small-account cost protection (No-Trade Zone)
+min_order_notional_usd: 10.0
+rebalance_deadband_weight: 0.04  # Ignore weight drifts smaller than 4%
+
+# Hard drawdown & daily loss circuit breakers
+max_daily_loss_pct: 0.06         # Halt new risk if equity drops > 6% in 1 UTC day
+max_trailing_drawdown_pct: 0.25  # Flatten & halt if peak-to-trough DD >= 25%
+cooldown_bars_after_halt: 18     # ~3 days on 4H bars before re-arming
+
+# Kill switch file path (if file exists, immediately block all new orders)
+kill_switch_file: KILL_SWITCH

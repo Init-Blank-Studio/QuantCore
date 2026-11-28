@@ -1,0 +1,51 @@
+# QuantCore Universe & Venue Baseline Configuration
+exchange: bingx
+quote_currency: USDT
+
+# Core liquid top-4 (Conservative tier)
+top4_spot:
+  - BTC/USDT
+  - ETH/USDT
+  - SOL/USDT
+  - BNB/USDT
+
+# Expanded liquid universe (High-Elasticity Spot & Long/Short Perp tiers)
+top12_spot:
+  - BTC/USDT
+  - ETH/USDT
+  - SOL/USDT
+  - BNB/USDT
+  - XRP/USDT
+  - DOGE/USDT
+  - ADA/USDT
+  - AVAX/USDT
+  - LINK/USDT
+  - SUI/USDT
+  - LTC/USDT
+  - TRX/USDT
+
+top12_swap:
+  - BTC/USDT:USDT
+  - ETH/USDT:USDT
+  - SOL/USDT:USDT
+  - BNB/USDT:USDT
+  - XRP/USDT:USDT
+  - DOGE/USDT:USDT
+  - ADA/USDT:USDT
+  - AVAX/USDT:USDT
+  - LINK/USDT:USDT
+  - SUI/USDT:USDT
+  - LTC/USDT:USDT
+  - TRX/USDT:USDT
+
+# Default conservative cost baselines (will be updated/verified by `qc probe-bingx`)
+costs:
+  spot:
+    maker_fee: 0.0010
+    taker_fee: 0.0010
+    slippage_bps: 5.0
+  swap:
+    maker_fee: 0.0002
+    taker_fee: 0.0005
+    slippage_bps: 3.0
+    funding_rate_8h_default: 0.0001
