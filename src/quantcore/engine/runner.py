@@ -140,7 +140,9 @@ class PortfolioEngine:
             self.state_db.mark_bar_processed(self.run_id, py_ts, datetime.now(timezone.utc))
 
         # 4. Compute new target weights using strictly causal history (<= bar t) for bar t+1 OPEN
-        self.pending_targets = self.strategy.compute_targets(causal_history, bar_ts)
+        n_cad = self.risk_manager.config.rebalance_every_n_bars
+        if n_cad <= 1 or (self.risk_manager._bar_counter % n_cad == 0):
+            self.pending_targets = self.strategy.compute_targets(causal_history, bar_ts)
         return snap
 
     def run_backtest(

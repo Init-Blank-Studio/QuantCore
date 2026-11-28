@@ -103,3 +103,38 @@ def test_trailing_drawdown_halt_and_kill_switch_flatten(tmp_path: Path) -> None:
     )
     assert dec_ks.halted is True
     assert dec_ks.orders[0].reason == "kill_switch_flatten"
+
+
+def test_risk_manager_rearms_cleanly_after_cooldown_and_respects_rebalance_cadence(tmp_path: Path) -> None:
+    cfg = RiskConfig(
+        initial_capital_usd=1000.0,
+        max_trailing_drawdown_pct=0.20,
+        cooldown_bars_after_halt=2,
+        rebalance_every_n_bars=3,
+        min_order_notional_usd=10.0,
+    )
+    rm = RiskManager(cfg, workspace_root=tmp_path)
+    ledger = PortfolioLedger(1000.0)
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    # Trigger halt from $1000 -> $750
+    ledger.cash_usd = 750.0
+    rm.risk_peak_equity = 1000.0
+    d1 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+    assert d1.halted is True
+    assert d1.orders == []
+
+    # Bar 2: cooldown 2 -> 1 (still halted)
+    d2 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+    assert d2.halted is True
+
+    # Bar 3: cooldown 1 -> 0 -> re-arms cleanly even though cash stayed at $750!
+    d3 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+    assert d3.halted is False
+    assert len(d3.orders) == 1  # _bar_counter == 1 -> rebalance allowed
+
+    # Next 2 bars skipped by rebalance_every_n_bars=3
+    d4 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+    d5 = rm.evaluate(run_id="r4", timestamp=t0, raw_targets={"BTC/USDT": 0.5}, ledger=ledger, prices={"BTC/USDT": 100.0})
+    assert d4.orders == [] and d5.orders == []
+

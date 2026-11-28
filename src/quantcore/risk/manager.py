@@ -27,6 +27,8 @@ class RiskManager:
         self.halted: bool = False
         self.halt_reason: str | None = None
         self.cooldown_remaining: int = 0
+        self.risk_peak_equity: float | None = None
+        self._bar_counter: int = 0
 
     def kill_switch_active(self) -> bool:
         return (self.workspace_root / self.config.kill_switch_file).exists()
@@ -64,18 +66,23 @@ class RiskManager:
             )
             return RiskDecision(approved, orders, True, self.halt_reason)
 
-        # 2. Check trailing drawdown & daily loss circuit breakers
-        dd = max(0.0, (ledger.peak_equity_usd - eq) / ledger.peak_equity_usd) if ledger.peak_equity_usd > 0 else 0.0
+        # 2. Check trailing drawdown & daily loss circuit breakers (evaluated on EVERY bar)
+        if self.risk_peak_equity is None or eq > self.risk_peak_equity:
+            self.risk_peak_equity = eq
+        dd = max(0.0, (self.risk_peak_equity - eq) / self.risk_peak_equity) if self.risk_peak_equity > 0 else 0.0
         daily_loss = ledger.daily_loss_pct(eq)
 
         if self.halted:
             if self.cooldown_remaining > 0:
                 self.cooldown_remaining -= 1
-            if self.cooldown_remaining == 0 and dd < self.config.max_trailing_drawdown_pct * 0.9:
-                # Re-arm with reset risk peak after cooldown
+            if self.cooldown_remaining == 0:
+                # Re-arm cleanly after cooldown by resetting risk baselines (ledger.peak stays honest)
                 self.halted = False
                 self.halt_reason = None
-                ledger.peak_equity_usd = eq
+                self.risk_peak_equity = eq
+                ledger.day_start_equity_usd = eq
+                dd = 0.0
+                daily_loss = 0.0
 
         if not self.halted:
             if dd >= self.config.max_trailing_drawdown_pct:
@@ -101,6 +108,11 @@ class RiskManager:
                 reason="risk_circuit_breaker",
             )
             return RiskDecision(approved, orders, True, self.halt_reason)
+
+        # 2.5 Rebalance cadence gate (emergency flattens above always execute immediately)
+        self._bar_counter += 1
+        if self.config.rebalance_every_n_bars > 1 and ((self._bar_counter - 1) % self.config.rebalance_every_n_bars != 0):
+            return RiskDecision(current_weights, [], False, None)
 
         # 3. Clamp per-asset weights and enforce allow_short
         approved: dict[str, float] = {}

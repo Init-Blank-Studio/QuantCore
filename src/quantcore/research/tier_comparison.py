@@ -99,7 +99,8 @@ def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: li
                 max_net_exposure=1.0,
                 allow_short=False,
                 min_order_notional_usd=20.0,
-                rebalance_deadband_weight=0.05,
+                rebalance_deadband_weight=0.06,
+                rebalance_every_n_bars=6,
                 max_daily_loss_pct=0.06,
                 max_trailing_drawdown_pct=0.22,
                 cooldown_bars_after_halt=18,
@@ -153,7 +154,8 @@ def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: li
                 max_net_exposure=1.0,
                 allow_short=False,
                 min_order_notional_usd=20.0,
-                rebalance_deadband_weight=0.04,
+                rebalance_deadband_weight=0.06,
+                rebalance_every_n_bars=6,
                 max_daily_loss_pct=0.08,
                 max_trailing_drawdown_pct=0.30,
                 cooldown_bars_after_halt=18,
@@ -208,7 +210,8 @@ def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: li
                 max_net_exposure=1.00,
                 allow_short=True,
                 min_order_notional_usd=20.0,
-                rebalance_deadband_weight=0.04,
+                rebalance_deadband_weight=0.06,
+                rebalance_every_n_bars=6,
                 max_daily_loss_pct=0.07,
                 max_trailing_drawdown_pct=0.25,
                 cooldown_bars_after_halt=18,
@@ -268,7 +271,8 @@ def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: li
                 max_net_exposure=1.30,
                 allow_short=True,
                 min_order_notional_usd=20.0,
-                rebalance_deadband_weight=0.04,
+                rebalance_deadband_weight=0.06,
+                rebalance_every_n_bars=6,
                 max_daily_loss_pct=0.09,
                 max_trailing_drawdown_pct=0.35,
                 cooldown_bars_after_halt=18,
@@ -330,6 +334,7 @@ def run_tier_comparison(
     is_end: str = "2025-05-31",
     oos_start: str = "2025-06-08",  # 7-day purged embargo gap
     report_dir: Path = Path("reports"),
+    sync: bool = True,
 ) -> dict[str, Any]:
     """Download real BingX 4H Spot & Swap data and run 3-tier IS/OOS + 1x/2x cost comparison."""
     cfg = yaml.safe_load(universe_path.read_text(encoding="utf-8"))
@@ -349,14 +354,24 @@ def run_tier_comparison(
 
     for sym in top12_swap:
         try:
-            rep = feed.sync_ohlcv(sym, "4h", start_utc=start_download)
-            data_map[sym] = store.load_ohlcv("bingx", sym, "4h")
-            data_meta[sym] = {
-                "rows": rep.rows,
-                "start": rep.start_utc[:10],
-                "end": rep.end_utc[:10],
-                "gaps": rep.gap_count,
-            }
+            if sync or not store.ohlcv_path("bingx", sym, "4h").exists():
+                rep = feed.sync_ohlcv(sym, "4h", start_utc=start_download)
+                data_map[sym] = store.load_ohlcv("bingx", sym, "4h")
+                data_meta[sym] = {
+                    "rows": rep.rows,
+                    "start": rep.start_utc[:10],
+                    "end": rep.end_utc[:10],
+                    "gaps": rep.gap_count,
+                }
+            else:
+                df = store.load_ohlcv("bingx", sym, "4h")
+                data_map[sym] = df
+                data_meta[sym] = {
+                    "rows": len(df),
+                    "start": str(df["timestamp"].iloc[0])[:10],
+                    "end": str(df["timestamp"].iloc[-1])[:10],
+                    "gaps": 0,
+                }
         except Exception as exc:
             data_meta[sym] = {"error": str(exc)}
 
