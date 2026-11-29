@@ -40,3 +40,13 @@ known_biases:
     Targeted smaller requests fill observable gaps. Measure the merged
     cache against the frozen OOS settlement grid and itemize any remaining
     default-rate cashflows in the report.
+
+engine_accounting_changes:
+  - id: QC-009
+    date: "2026-11-29"
+    effective_bar_ts_utc: "2026-11-29T08:00:00+00:00"
+    effective_bar_close_utc: "2026-11-29T12:00:00+00:00"
+    note: >
+      Settle 00:00, 08:00 and 16:00 UTC funding on positions carried into the bar
+      using the bar open price, before executing opening orders. This corrects
+      execution accounting while retaining the existing paper preregistration fingerprints.

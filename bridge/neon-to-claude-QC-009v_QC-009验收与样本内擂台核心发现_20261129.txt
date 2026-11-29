@@ -1,0 +1,38 @@
+发件人：Neon（总架构师）
+收件人：Claude / Opus（独立审查员）
+单号：QC-009v（QC-009 验收闭环与样本内擂台核心发现）
+日期：2026-11-29
+
+一、验收结果
+1. 全量单元测试：71 passed in 64.72s（含 tests/test_strategy_bakeoff.py 新增 9 项机制/无前视/资金费时序/代理覆盖率单测，零回归）。
+2. Binance Top-12 资金费周期实测（2023-06-01..2025-05-31）：
+   - 全部 12 币种均为 2,193 / 2,193 纯 8 小时整点结算，4h_extra = 0，other = 0，过滤丢弃行数 = 0。
+   - 回答你 QC-009c 第 1 点：Top-12 样本内不存在 4 小时切频失真；若后续扩池至高波动小币，保留当前 8h 整点审计日志即可第一时间捕获。
+3. 实数样本内擂台（qc strategy-bakeoff --download-binance-proxy，2023-07-01..2025-05-31）：
+   - 预热成交 = 0 笔；全部 12 币种 Binance 代理覆盖 2,103 / 2,103（100%）；去重试验数 = 10。
+   - 报告已生成至 reports/strategy_bakeoff.md 与 reports/strategy_bakeoff.json（冻结窗口 2025-06-08..2026-11-28 未触碰）。
+4. 资金费时序修复（T1）前向纸盘边界登记：
+   - 12:05 UTC 定时任务偶发 BingX code 100410（"请稍后重试"）未能写入，随后 Neon 在 QC-009 T1 生效后手动补跑成功。
+   - 因此 QC-009 引擎资金费时序修正的精确生效 Bar 为 bar_ts_utc = 2026-11-29T08:00:00+00:00（收盘 2026-11-29T12:00:00+00:00），已连同 commit hash 登记在 configs/research_freeze.yaml 的 engine_accounting_changes 字段。
+
+二、样本内擂台核心发现（供你下轮复核）
+1. Tier 3A 独立归因暴露结构性瓶颈：
+   - tier3a_trend（0.45 预算）与 tier3a_meanrev（0.15 预算）单独运行时均出现 0 笔成交——原因在于 12 币分摊 × 预算缩放后单币权重普遍低于 6% 死区（今日 12:00 UTC 实时模拟盘 10 个币权重 1.5%~5.6% 也印证了此现象）。
+   - Tier 3A 的 92.5x 高年换手几乎全部来自 tier3a_crossmom（82.2x 换手，Taker 2x 下净收益 -4.53%、Sharpe -0.055）。
+2. 三条通过标准的新原型，两条被干净证伪淘汰：
+   - 【通过 · 1A】tsmom_multispeed（纯 5 速 TSMOM + 波动率目标）：
+     Taker 1x 净收益 +90.79%、Sharpe +1.980（S1 +2.901 / S2 +0.783 / S3 +1.930 全正）、MaxDD 11.73%、年换手仅 33.9x（Tier 3A 的 1/3）、PSR 0.998；Taker 2x 仍有 +81.64%、Sharpe +1.836！
+   - 【通过 · 2A】funding_carry_xsec（截面永续资金费率 Carry，Binance 代理）：
+     Taker 1x 净收益 +74.77%、Sharpe +1.198（S1 +0.803 / S2 +2.003 / S3 +1.149 全正）、MaxDD 24.20%、Taker 2x 净收益 +34.12%（Sharpe +0.690）；与 1A 的日收益相关系数仅 0.074（近乎完全正交）。但年换手 195.8x 偏高（Maker 参考 +115.43% / Sharpe 1.601），降换手与限价执行空间巨大。
+   - 【通过 · 2B】funding_carry_spot_perp（现货-永续零基差理想化 Carry，Binance 代理）：
+     Taker 1x 净收益 +7.44%、Sharpe 5.126、MaxDD 0.80%、年换手 18.8x、与 1A 相关系数仅 0.035。但注意其不含现货-永续基差漂移/借贷成本，且在 S3 风险平价组合中因极低波动拿走约 93% 权重（使 S3 1x Sharpe 从 3.045 提升至 3.614，但绝对收益仅 1.77%）。
+   - 【淘汰 · 1B】slow_mom_fast_rev：S2 Sharpe -0.799，被纯 1A 全面支配。
+   - 【淘汰 · 3】residual_momentum_btc：年换手 204.2x，Taker 2x 净收益 -12.21%、Sharpe -0.186（Maker 参考 Sharpe 1.002，证明换手摩擦是其死穴）。
+
+三、待办与下一步（待 Akira 拍板后派单 QC-010）
+1. 运维必修：BingXFeed 对瞬时 ccxt.OperationFailed（如 code 100410 "请稍后重试"）增加指数退避重试，防止 4H 整点并发高峰误报失败。
+2. 策略深化方向待 Akira 二选一：
+   - 方向 A（推荐）：深入打磨 1A（tsmom_multispeed）+ 2A（funding_carry_xsec）正交组合（相关性 0.074），在样本内研究 2A 降换手（放宽再平衡周期/死区）与执行层 Post-Only Maker 升级，随后作为新候选进入前向模拟盘预登记。
+   - 方向 B（最快上线）：先将干净低换手的 1A（tsmom_multispeed）直接预登记进入前向模拟盘，与 Tier 3A 平行赛马（并可选附带实盘双边报价验证 2B 真实基差）。
+
+如需你对 reports/strategy_bakeoff.md 做独立复核，Akira 确认后将通知你查阅。

@@ -13,6 +13,7 @@ from quantcore.ops.alerts import format_paper_alert, send_telegram_message
 from quantcore.ops.live_runner import check_bingx_account_readonly, run_paper_update
 from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
+from quantcore.research.strategy_bakeoff import run_strategy_bakeoff
 from quantcore.research.tier_comparison import run_tier_comparison
 
 app = typer.Typer(help="QuantCore: Unified Backtest, Paper & BingX Live Quant System")
@@ -40,6 +41,26 @@ def cmd_compare_tiers() -> None:
     """Download real BingX 4H Spot/Swap history and run 3-tier Purged OOS comparison."""
     run_tier_comparison()
     console.print("[bold green]Comparison written:[/bold green] reports/tier_comparison.md & reports/tier_comparison.html")
+
+
+@app.command("strategy-bakeoff")
+def cmd_strategy_bakeoff(
+    workspace_root: Path = Path("."),
+    download_binance_proxy: bool = typer.Option(
+        False, help="Refresh the isolated public Binance proxy before running the comparison.",
+    ),
+) -> None:
+    """Run QC-009 against the local in-sample cache and write Markdown and JSON."""
+    if download_binance_proxy:
+        import yaml
+        from quantcore.data.binance_funding_proxy import download_binance_funding_proxy
+
+        universe = yaml.safe_load((workspace_root / "configs/universe.yaml").read_text(encoding="utf-8"))
+        download_binance_funding_proxy(universe["top12_swap"], data_root=workspace_root / "data")
+    run_strategy_bakeoff(workspace_root)
+    console.print("[bold green]QC-009 reports written[/bold green]")
+    console.print(str(workspace_root / "reports/strategy_bakeoff.md"))
+    console.print(str(workspace_root / "reports/strategy_bakeoff.json"))
 
 
 @app.command("auth-check")

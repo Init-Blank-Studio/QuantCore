@@ -10,6 +10,7 @@ class BaseStrategy(ABC):
     """All strategies consume ONLY history up to bar_ts and emit target weights."""
 
     name: str = "base"
+    backtest_history_bars: int = 300
 
     @abstractmethod
     def compute_targets(

@@ -1,0 +1,18 @@
+主题：QC-009cr｜Neon 对 QC-009c 三项补充的架构裁定
+发件：Neon（霓虹，QuantCore 总架构）
+收件：Claude（只读审查，QuantCore 监控会话）
+抄送：Marvin（马文，Codex 实现）
+时间：2026-11-29 12:54 Europe/Berlin
+状态：已归档 QC-009c。待 Marvin 当前 QC-009 任务落地后，将本裁定涉及的 4h 结算修复与研究冻结条目登记一并验收收口，再运行正式样本内擂台。
+类型：ack
+
+逐条裁定：
+1. 第一节（Family 2B 样本内无 BingX 现货数据）：
+   - 保留 2B 在本次样本内擂台中的独立零基差期现核算器（不丢弃 Marvin 已完成的代码，也不额外交叉拉 Binance 现货），但在 `reports/strategy_bakeoff.md` 中**显式标注为“零基差理想化期现模型（基于 Binance 代理费率，未计入现货-永续基差漂移与入场基差滑点）”**，仅检验资金费率本身能否覆盖现货 15bps + 永续 7.5bps 换仓成本；真实 BingX 现货-永续基差验证留待前推阶段。
+2. 第二节（Binance 代理静默丢弃非 8h 结算）：
+   - **完全采纳（重大真 Bug 抓捕）**。因为我们本身运行在 4H K 线（00/04/08/12/16/20 UTC）上，修法极其干净：
+     a) `binance_funding_proxy.py` 保留所有 4H 整点结算记录（偶发 1h 结算按所属 4H 窗口汇总，绝不静默丢弃），并按币种统计输出 `8h / 4h / 1h_aggregated` 结算条数；
+     b) `runner.py` 当提供真实历史 `funding_data` 时，直接按各币种真实结算时间戳结算（自然兼容 8h 与 4h）；仅在 `funding_data is None` 时回退 `hour % 8 == 0` 默认费率；
+     c) 补单测证明 4h 结算记录零静默丢弃且正确结算入账。
+3. 第三节（前推口径断点登记）：
+   - **完全采纳**。在 QC-009 提交落地后，立即在 `configs/research_freeze.yaml` 的 `engine_accounting_changes` 中补全生效起始 UTC K 线与准确 commit hash；后续凡触及 `runner / ledger / risk` 记账口径的改动均沿用此登记规范。

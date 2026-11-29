@@ -27,7 +27,7 @@ class _ArrayCol:
     def __init__(self, arr: np.ndarray) -> None:
         self._arr = arr
 
-    def to_numpy(self, dtype: type = float) -> np.ndarray:
+    def to_numpy(self, dtype: type | str | np.dtype = float) -> np.ndarray:
         return self._arr if self._arr.dtype == dtype else self._arr.astype(dtype)
 
 
@@ -60,8 +60,8 @@ class PortfolioEngine:
     """Strictly causal bar-by-bar portfolio engine.
 
     Order of operations on every bar t:
-      1. Execute pending target weights (decided at bar t-1 close) using bar t OPEN prices.
-      2. Apply periodic funding rates due at bar t (for perpetual swaps).
+      1. Settle periodic funding on positions carried into bar t, using bar t OPEN prices.
+      2. Execute pending target weights (decided at bar t-1 close) using bar t OPEN prices.
       3. Mark-to-market ledger at bar t CLOSE prices.
       4. Slice strictly causal history (<= bar t) and compute new target weights for bar t+1.
     """
@@ -110,11 +110,14 @@ class PortfolioEngine:
         reconcile_live: bool = False,
         persist_paper_fills: bool = False,
         estimated_funding_symbols: set[str] | None = None,
+        unavailable_opens: set[str] | None = None,
     ) -> PortfolioSnapshot:
         """Execute one complete bar step identically across backtest, paper, and live."""
         py_ts: datetime = bar_ts.to_pydatetime()
         if py_ts.tzinfo is None:
             py_ts = py_ts.replace(tzinfo=timezone.utc)
+        else:
+            py_ts = py_ts.astimezone(timezone.utc)
 
         if self.state_db is not None and self.state_db.is_bar_processed(self.run_id, py_ts):
             # Idempotent skip if restarting on an already-processed bar (safe even when snapshots is empty after reboot)
@@ -135,11 +138,47 @@ class PortfolioEngine:
                 weights=weights,
             )
 
-        paper_executions = []
-        # 1. Execute pending orders or evaluate active risk guards at bar t OPEN
-        if self.pending_targets or self.ledger.positions or self.risk_manager.halted or self.risk_manager.permanent_halt:
-            if reconcile_live:
+        order_prices = (
+            {sym: px for sym, px in open_prices.items() if sym not in unavailable_opens}
+            if unavailable_opens else open_prices
+        )
+        active = bool(
+            self.pending_targets or self.ledger.positions or self.risk_manager.halted or self.risk_manager.permanent_halt
+        )
+        on_settlement = (
+            py_ts.hour % 8 == 0 and py_ts.minute == py_ts.second == py_ts.microsecond == bar_ts.nanosecond == 0
+        )
+        # 1. Settle funding before any open execution can change the eligible quantities.
+        estimated_cashflows = {}
+        cash_before = self.ledger.cash_usd
+        funding_before = self.ledger.total_funding_usd
+        if self.is_swap and on_settlement:
+            rates = funding_rates if funding_rates is not None else {
+                sym: self.default_funding_rate_8h for sym in order_prices
+            }
+            for sym in sorted(estimated_funding_symbols or ()):
+                qty = self.ledger.position_qty(sym)
+                px = order_prices.get(sym, 0.0)
+                if abs(qty) > 1e-12 and px > 0 and sym in rates:
+                    estimated_cashflows[sym] = -(qty * px * rates[sym])
+            self.ledger.apply_funding(order_prices, rates)
+        if active and reconcile_live:
+            try:
                 self.broker.reconcile(self.ledger, open_prices)
+            except Exception:
+                # Reconciliation is read-only. A retry of this bar must settle only once.
+                self.ledger.cash_usd = cash_before
+                self.ledger.total_funding_usd = funding_before
+                raise
+        for sym, cashflow in estimated_cashflows.items():
+            stats = self.funding_fallback.setdefault(sym, {"periods": 0, "cashflow_usd": 0.0, "absolute_usd": 0.0})
+            stats["periods"] += 1
+            stats["cashflow_usd"] += cashflow
+            stats["absolute_usd"] += abs(cashflow)
+
+        paper_executions = []
+        # 2. Execute pending orders or evaluate active risk guards at bar t OPEN
+        if active:
             decision = self.risk_manager.evaluate(
                 run_id=self.run_id,
                 timestamp=py_ts,
@@ -149,26 +188,11 @@ class PortfolioEngine:
                 min_notional_by_symbol=self.min_notional_by_symbol,
             )
             for intent in decision.orders:
-                px = open_prices.get(intent.symbol)
+                px = order_prices.get(intent.symbol)
                 if px is not None and px > 0:
                     fill = self.broker.submit_order(intent, self.ledger, execution_price=px)
                     if persist_paper_fills and fill is not None:
                         paper_executions.append((intent, fill))
-
-        # 2. Apply funding on 8h UTC boundaries (00:00, 08:00, 16:00) for perpetual swaps
-        if self.is_swap and (py_ts.hour % 8 == 0 and py_ts.minute == 0):
-            rates = funding_rates if funding_rates is not None else {
-                sym: self.default_funding_rate_8h for sym in close_prices
-            }
-            for sym in estimated_funding_symbols or ():
-                qty = self.ledger.position_qty(sym)
-                if abs(qty) > 1e-12:
-                    stats = self.funding_fallback.setdefault(sym, {"periods": 0, "cashflow_usd": 0.0, "absolute_usd": 0.0})
-                    cashflow = -qty * close_prices[sym] * rates[sym]
-                    stats["periods"] += 1
-                    stats["cashflow_usd"] += cashflow
-                    stats["absolute_usd"] += abs(cashflow)
-            self.ledger.apply_funding(close_prices, rates)
 
         # 3. Mark-to-market at bar t CLOSE
         snap = self.ledger.mark_to_market(py_ts, close_prices, halted=self.risk_manager.halted)
@@ -201,6 +225,7 @@ class PortfolioEngine:
         end_utc: str | None = None,
         funding_data: dict[str, pd.DataFrame] | None = None,
         warmup_bars: int = 180,
+        fresh_opens_only: bool = False,
     ) -> EngineResult:
         """Run a strictly causal multi-asset backtest over synchronized timestamps."""
         if not data:
@@ -247,11 +272,13 @@ class PortfolioEngine:
                     )
 
         eval_timeline = timeline[(timeline >= start_ts) & (timeline <= end_ts)]
+        history_bars = self.strategy.backtest_history_bars
         for bar_ts in eval_timeline:
             bar_ns = np.datetime64(bar_ts.tz_convert("UTC").tz_localize(None), "ns")
             open_prices: dict[str, float] = {}
             close_prices: dict[str, float] = {}
             causal_history: dict[str, Any] = {}
+            unavailable_opens = set()
 
             for sym in clean_dfs:
                 arr = ts_arrays[sym]
@@ -260,9 +287,10 @@ class PortfolioEngine:
                 if pos == 0:
                     continue
                 # Provide strictly causal zero-copy slice (rows win_start..pos-1, all <= bar_ts)
-                win_start = max(0, pos - 300)
+                win_start = max(0, pos - history_bars)
                 causal_history[sym] = _CausalSlice(
                     {
+                        "timestamp": arr[win_start:pos],
                         "open": open_arrays[sym][win_start:pos],
                         "high": high_arrays[sym][win_start:pos],
                         "low": low_arrays[sym][win_start:pos],
@@ -272,6 +300,9 @@ class PortfolioEngine:
                 )
                 open_prices[sym] = float(open_arrays[sym][pos - 1])
                 close_prices[sym] = float(close_arrays[sym][pos - 1])
+                if fresh_opens_only and arr[pos - 1] != bar_ns:
+                    open_prices[sym] = close_prices[sym]
+                    unavailable_opens.add(sym)
 
             if not close_prices:
                 continue
@@ -296,6 +327,7 @@ class PortfolioEngine:
                 funding_rates=f_rates,
                 reconcile_live=False,
                 estimated_funding_symbols=missing_funding,
+                unavailable_opens=unavailable_opens,
             )
 
         snap_rows = [
