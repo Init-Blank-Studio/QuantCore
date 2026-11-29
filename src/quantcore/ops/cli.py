@@ -46,13 +46,18 @@ def cmd_auth_check() -> None:
     """Read-only check of BingX API keys, spot/swap balances, and open positions (0 orders)."""
     res = check_bingx_account_readonly()
     console.print_json(data=res)
+    for warning in res["warnings"]:
+        console.print(warning, style="bold red", markup=False)
 
 
 @app.command("paper-step")
 def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap") -> None:
-    """Sync latest closed BingX 4H bar and advance persistent SQLite paper account."""
+    """Advance a registered paper tier or both tiers (--tier all) using closed UTC bars."""
     res = run_paper_update(tier_id=tier)
     console.print_json(data=res)
+    updates = res["tiers"].values() if tier == "all" else (res,)
+    if any(update["blocked_at_utc"] for update in updates):
+        raise typer.Exit(code=2)
 
 
 @app.command("clear-hard-halt")

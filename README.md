@@ -37,3 +37,21 @@ uv run qc status
 
 ## Research Governance
 - See `configs/research_freeze.yaml`: `2025-06-08..2026-11-28` is frozen as an opened semi-blind window; `top12` backtests carry 2026 survivorship bias; live forward Paper trading starting `2026-11-29` serves as the true blind test.
+
+### 4H forward paper
+
+The primary and control portfolios are pinned in configs/paper_preregistration.yaml.
+From the repository root, run uv run qc paper-step --tier all to process closed
+bars in UTC order and update reports/forward_paper_report.md. Each tier keeps
+its own watermarks and fills in the same SQLite database. A missing candle
+stops that tier at the first gap.
+
+On Windows, scripts\run_paper_update.cmd serializes scheduled invocations and
+appends to logs\paper-update.log. scripts\register_4h_task.ps1 prints the task
+definition by default. The -Apply switch registers it for the current user
+while logged on, every four hours at minute 05 UTC. A login trigger catches up
+missed bars after a reboot.
+
+qc auth-check is a separate, operator-run, read-only account check.
+The communication bridge currently uses manual delivery and read-only audit
+records. The automatic Claude pump is disabled operationally.

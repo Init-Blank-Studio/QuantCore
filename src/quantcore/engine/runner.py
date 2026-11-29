@@ -89,6 +89,7 @@ class PortfolioEngine:
         self.default_funding_rate_8h = default_funding_rate_8h
         self.ledger = PortfolioLedger(risk_config.initial_capital_usd)
         self.pending_targets: dict[str, float] = {}
+        self.funding_fallback: dict[str, dict[str, float]] = {}
 
         # Restore persisted ledger, risk state (halts/cooldowns/peaks/cadence), and pending targets on boot
         if self.state_db is not None:
@@ -107,6 +108,8 @@ class PortfolioEngine:
         causal_history: dict[str, pd.DataFrame],
         funding_rates: dict[str, float] | None = None,
         reconcile_live: bool = False,
+        persist_paper_fills: bool = False,
+        estimated_funding_symbols: set[str] | None = None,
     ) -> PortfolioSnapshot:
         """Execute one complete bar step identically across backtest, paper, and live."""
         py_ts: datetime = bar_ts.to_pydatetime()
@@ -132,6 +135,7 @@ class PortfolioEngine:
                 weights=weights,
             )
 
+        paper_executions = []
         # 1. Execute pending orders or evaluate active risk guards at bar t OPEN
         if self.pending_targets or self.ledger.positions or self.risk_manager.halted or self.risk_manager.permanent_halt:
             if reconcile_live:
@@ -147,13 +151,23 @@ class PortfolioEngine:
             for intent in decision.orders:
                 px = open_prices.get(intent.symbol)
                 if px is not None and px > 0:
-                    self.broker.submit_order(intent, self.ledger, execution_price=px)
+                    fill = self.broker.submit_order(intent, self.ledger, execution_price=px)
+                    if persist_paper_fills and fill is not None:
+                        paper_executions.append((intent, fill))
 
         # 2. Apply funding on 8h UTC boundaries (00:00, 08:00, 16:00) for perpetual swaps
         if self.is_swap and (py_ts.hour % 8 == 0 and py_ts.minute == 0):
             rates = funding_rates if funding_rates is not None else {
                 sym: self.default_funding_rate_8h for sym in close_prices
             }
+            for sym in estimated_funding_symbols or ():
+                qty = self.ledger.position_qty(sym)
+                if abs(qty) > 1e-12:
+                    stats = self.funding_fallback.setdefault(sym, {"periods": 0, "cashflow_usd": 0.0, "absolute_usd": 0.0})
+                    cashflow = -qty * close_prices[sym] * rates[sym]
+                    stats["periods"] += 1
+                    stats["cashflow_usd"] += cashflow
+                    stats["absolute_usd"] += abs(cashflow)
             self.ledger.apply_funding(close_prices, rates)
 
         # 3. Mark-to-market at bar t CLOSE
@@ -174,6 +188,7 @@ class PortfolioEngine:
                 ledger_state=self.ledger.to_state_dict(),
                 risk_state=self.risk_manager.to_state_dict(),
                 pending_targets=self.pending_targets,
+                paper_executions=paper_executions,
             )
 
         return snap
@@ -207,10 +222,10 @@ class PortfolioEngine:
         timeline = timeline.sort_values()
 
         if start_utc is not None:
-            start_ts = pd.Timestamp(start_utc, tz="UTC")
+            start_ts = pd.to_datetime(start_utc, utc=True)
         else:
             start_ts = timeline[min(warmup_bars, max(0, len(timeline) - 1))]
-        end_ts = pd.Timestamp(end_utc, tz="UTC") if end_utc is not None else timeline[-1]
+        end_ts = pd.to_datetime(end_utc, utc=True) if end_utc is not None else timeline[-1]
 
         # Precompute index maps for fast O(1) strictly-causal slicing (<= bar_ts)
         ts_arrays: dict[str, np.ndarray] = {
@@ -262,7 +277,8 @@ class PortfolioEngine:
                 continue
 
             f_rates: dict[str, float] | None = None
-            if self.is_swap and funding_lookup:
+            missing_funding = set()
+            if self.is_swap:
                 f_rates = {}
                 for sym in close_prices:
                     sym_map = funding_lookup.get(sym)
@@ -270,6 +286,7 @@ class PortfolioEngine:
                         f_rates[sym] = sym_map[bar_ts]
                     else:
                         f_rates[sym] = self.default_funding_rate_8h
+                        missing_funding.add(sym)
 
             self.step_bar(
                 bar_ts=bar_ts,
@@ -278,6 +295,7 @@ class PortfolioEngine:
                 causal_history=causal_history,
                 funding_rates=f_rates,
                 reconcile_live=False,
+                estimated_funding_symbols=missing_funding,
             )
 
         snap_rows = [

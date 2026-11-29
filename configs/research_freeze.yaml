@@ -32,3 +32,10 @@ known_biases:
   statistical_significance: >
     No candidate tier has yet cleared Deflated Sharpe Ratio >= 0.95. Treat current
     metrics as preliminary evidence requiring forward Paper verification before scaling live.
+  bingx_funding_history_depth: >
+    The BingX public endpoint can return short or empty pages before older
+    observations are exhausted. The QC-006 final refresh paginated all 12
+    symbols to the requested start using retries and a larger page size.
+    Reaching the start does not establish continuous 8h coverage. Measure
+    the merged cache against the frozen OOS settlement grid and itemize
+    any default-rate cashflows in the report.

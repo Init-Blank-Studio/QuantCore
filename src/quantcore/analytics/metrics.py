@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import datetime, timezone
@@ -126,6 +127,45 @@ def compute_metrics(result: EngineResult) -> dict[str, Any]:
     }
 
 
+def configuration_hash(config: dict[str, Any]) -> str:
+    payload = json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def oos_trial_summary(
+    start_utc: str, end_utc: str, registry_path: Path = Path("experiments/trials.jsonl"),
+) -> tuple[dict[str, int], list[float]]:
+    """Count distinct configurations in this OOS window, retaining the latest score for each."""
+    window = (pd.to_datetime(start_utc, utc=True).date(), pd.to_datetime(end_utc, utc=True).date())
+    raw = 0
+    distinct = {}
+    if registry_path.is_file():
+        with registry_path.open(encoding="utf-8") as file:
+            for line in file:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                metadata, metrics = entry["metadata"], entry["metrics"]
+                if metadata.get("split") != "oos":
+                    continue
+                start = metadata.get("start_utc") or metrics.get("start_utc")
+                end = metadata.get("end_utc") or metrics.get("end_utc")
+                if start is None or end is None:
+                    continue
+                trial_window = (pd.to_datetime(start, utc=True).date(), pd.to_datetime(end, utc=True).date())
+                if trial_window != window:
+                    continue
+                raw += 1
+                config_hash = entry.get("config_hash")
+                identity = ("hash", config_hash) if config_hash else (
+                    "legacy", metadata.get("tier_id"), *trial_window,
+                    metadata.get("cost_mult"), metrics.get("fills_count"),
+                )
+                distinct[identity] = metrics.get("sharpe")
+    sharpes = [float(score) for score in distinct.values() if score is not None and math.isfinite(score)]
+    return {"trials_raw": raw, "trials_dedup": len(distinct), "dsr_n_trials": len(sharpes)}, sharpes
+
+
 def append_trial_registry(
     metrics: dict[str, Any],
     metadata: dict[str, Any],
@@ -135,6 +175,7 @@ def append_trial_registry(
     registry_path.parent.mkdir(parents=True, exist_ok=True)
     clean_metrics = {k: v for k, v in metrics.items() if not k.startswith("_")}
     entry = {
+        "config_hash": configuration_hash(metadata),
         "logged_utc": datetime.now(timezone.utc).isoformat(),
         "metrics": clean_metrics,
         "metadata": metadata,

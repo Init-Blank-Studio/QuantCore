@@ -244,3 +244,18 @@ def test_claude_resolves_native_binary_behind_windows_npm_shim(mailbox, tmp_path
     monkeypatch.delenv("QUANTCORE_CLAUDE_EXE", raising=False)
     monkeypatch.setattr(pump.shutil, "which", lambda command: str(shim))
     assert pump.resolve_claude_executable({}) == binary
+
+
+def test_generic_key_detection_leaves_normal_identifiers(mailbox, tmp_path):
+    for text in [
+        '{"apiKey": "abcdefghijklmnop"}',
+        "api_secret: SomeFakeSecretValue456",
+        "bot_token=123456789:abcdefABCDEF_xyz",
+    ]:
+        with pytest.raises(ValueError, match="potential credential"):
+            mailbox.post("neon", "marvin", text, mailbox_dir=tmp_path)
+    identifiers = (
+        "Commit 0123456789abcdef0123456789abcdef01234567 "
+        "session 00000000-1234-4321-abcd-000000000001 token_id " + "9" * 77
+    )
+    assert mailbox.post("neon", "marvin", identifiers, mailbox_dir=tmp_path)["text"] == identifiers

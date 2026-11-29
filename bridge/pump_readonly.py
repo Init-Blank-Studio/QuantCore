@@ -138,7 +138,7 @@ def main() -> None:
             "--resume",
             session_id,
             "--model",
-            session.get("model", cfg.get("default_model", "claude-opus-4-5")),
+            session.get("model", cfg.get("default_model", "claude-opus-5-5")),
             "--effort",
             str(cfg.get("effort", "medium")),
             "--output-format",

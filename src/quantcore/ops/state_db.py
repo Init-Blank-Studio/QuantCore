@@ -74,6 +74,11 @@ class StateDB:
                 weights_json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS paper_registration (
+                run_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS engine_state (
                 run_id TEXT PRIMARY KEY,
                 updated_utc TEXT NOT NULL,
@@ -110,7 +115,10 @@ class StateDB:
         row = cur.fetchone()
         return str(row[0]) if row else None
 
-    def record_order_intent(self, run_id: str, intent: OrderIntent, status: OrderStatus = OrderStatus.PENDING) -> bool:
+    def record_order_intent(
+        self, run_id: str, intent: OrderIntent, status: OrderStatus = OrderStatus.PENDING,
+        *, commit: bool = True,
+    ) -> bool:
         """Atomically persist order intent BEFORE sending to venue. Returns False if duplicate."""
         cur = self.conn.execute(
             """
@@ -130,7 +138,8 @@ class StateDB:
                 intent.reason,
             ),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return cur.rowcount == 1
 
     def update_order_status(
@@ -138,14 +147,16 @@ class StateDB:
         client_order_id: str,
         status: OrderStatus,
         venue_order_id: str | None = None,
+        *, commit: bool = True,
     ) -> None:
         self.conn.execute(
             "UPDATE orders SET status = ?, venue_order_id = COALESCE(?, venue_order_id) WHERE client_order_id = ?",
             (status.value, venue_order_id, client_order_id),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
-    def record_fill(self, fill: Fill) -> None:
+    def record_fill(self, fill: Fill, *, commit: bool = True) -> None:
         self.conn.execute(
             """
             INSERT OR REPLACE INTO fills
@@ -168,7 +179,7 @@ class StateDB:
                 fill.reason,
             ),
         )
-        self.update_order_status(fill.client_order_id, OrderStatus.FILLED, fill.venue_order_id)
+        self.update_order_status(fill.client_order_id, OrderStatus.FILLED, fill.venue_order_id, commit=commit)
 
     def record_snapshot(self, run_id: str, snap: PortfolioSnapshot) -> None:
         self.conn.execute(
@@ -233,9 +244,19 @@ class StateDB:
         ledger_state: dict,
         risk_state: dict,
         pending_targets: dict[str, float],
+        paper_executions: list[tuple[OrderIntent, Fill]] | None = None,
     ) -> None:
         """Persist snapshot, engine/risk state, and processed watermark in ONE SQLite transaction."""
         with self.conn:
+            claim = self.conn.execute(
+                "INSERT OR IGNORE INTO processed_bars (run_id, bar_ts, processed_utc) VALUES (?, ?, ?)",
+                (run_id, bar_ts.isoformat(), processed_utc.isoformat()),
+            )
+            if claim.rowcount != 1:
+                raise RuntimeError(f"Bar already committed for {run_id}; reload before continuing")
+            for intent, fill in paper_executions or ():
+                self.record_order_intent(run_id, intent, commit=False)
+                self.record_fill(fill, commit=False)
             self.conn.execute(
                 """
                 INSERT INTO snapshots
@@ -270,10 +291,46 @@ class StateDB:
                     json.dumps(pending_targets),
                 ),
             )
+
+
+    def paper_bar_range(self, run_id: str) -> tuple[str | None, str | None]:
+        return self.conn.execute(
+            "SELECT MIN(bar_ts), MAX(bar_ts) FROM processed_bars WHERE run_id = ?", (run_id,)
+        ).fetchone()
+
+    def paper_report_rows(self, run_id: str) -> dict:
+        snaps = self.conn.execute(
+            """SELECT timestamp, equity_usd, cash_usd, gross_exposure, net_exposure,
+                      drawdown_pct, halted, positions_json
+               FROM snapshots WHERE run_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1""",
+            (run_id,),
+        )
+        snapshot = snaps.fetchone()
+        fills = self.conn.execute(
+            """SELECT f.timestamp, f.client_order_id, f.symbol, f.side, f.qty, f.fill_price
+               FROM fills f JOIN orders o ON f.client_order_id = o.client_order_id
+               WHERE o.run_id = ? ORDER BY f.timestamp DESC, f.client_order_id DESC LIMIT 10""",
+            (run_id,),
+        ).fetchall()
+        count, avg_shortfall = self.conn.execute(
+            """SELECT COUNT(*), AVG(f.implementation_shortfall_bps)
+               FROM fills f JOIN orders o ON f.client_order_id = o.client_order_id
+               WHERE o.run_id = ?""",
+            (run_id,),
+        ).fetchone()
+        return {"snapshot": snapshot, "fills": fills, "total_fills": count, "avg_shortfall_bps": avg_shortfall}
+
+    def verify_paper_registration(self, run_id: str, fingerprint: str) -> None:
+        with self.conn:
             self.conn.execute(
-                "INSERT OR IGNORE INTO processed_bars (run_id, bar_ts, processed_utc) VALUES (?, ?, ?)",
-                (run_id, bar_ts.isoformat(), processed_utc.isoformat()),
+                "INSERT OR IGNORE INTO paper_registration (run_id, fingerprint) VALUES (?, ?)",
+                (run_id, fingerprint),
             )
+            saved = self.conn.execute(
+                "SELECT fingerprint FROM paper_registration WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+            if saved != fingerprint:
+                raise ValueError(f"Preregistration drift for {run_id}")
 
     def load_engine_state(self, run_id: str) -> dict | None:
         """Restore persisted ledger, risk state, and pending targets on process startup."""

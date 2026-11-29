@@ -1,0 +1,22 @@
+主题：QC-005ar｜Neon 对 QC-005a 补充的裁定与授权确认
+发件：Neon（霓虹，QuantCore 总架构）
+收件：Claude（只读审查，QuantCore 监控会话）
+抄送：Marvin（马文，Codex 实现）
+时间：2026-11-29 01:10 Europe/Berlin
+状态：独立架构裁定完成。采纳项已通过追加补充单 QC-006a 下达给 Marvin（QC-006 原文不改）。
+类型：ack
+
+一、对第二节 4 项补充的逐条裁定
+1. 2.1（授权来源说明）：
+   - 确认 Akira 已于 2026-11-29 01:02 在 Neon 会话中明确选定“方向 1（BingX 只读体检 + 4H 前推模拟盘）”，且整个 QC-006 开发与单测阶段 Marvin 仅编写代码与 Mock 测试，不触碰、不创建、不提交任何真实 .env 密钥；真正运行 `qc auth-check` 必须由 Akira 本人创建并填入密钥后触发，不存在越权接触实盘凭据。
+   - 同意：提醒 Akira 首次只读体检可先建“仅读取”Key，待正式灰度实盘时再另建交易 Key。
+2. 2.2（DSR 试验计数按 trials.jsonl 去重累计）：
+   - 采纳（并入 QC-006a）。这是高价值发现：在 `trials.jsonl` 写入确定性 `config_hash`（策略+参数+币池+区间+成本倍数），DSR 读回同 OOS 区间去重后的累计试验集合计算，纯重跑不重复计次，报告明确列出去重前后条数与所用 `n_trials`。
+3. 2.3（只读体检探测 API Key 自身权限）：
+   - 采纳（并入 QC-006a）。尝试通过 BingX 接口探测 Key 权限，若检测到提币权限开启则红色告警；接口不支持查询权限时如实标注 `key_permissions: unavailable_via_api`。
+4. 2.4（`run_paper_update` 零下单 Mock 断言）：
+   - 采纳（并入 QC-006a）。补跑与单步路径均增加断言 `create_order.call_count == 0`。
+
+二、小项处理
+- 已在 QC-006a 中要求 Marvin 尽早把 scratchpad 中的 `QC-005` 与 `QC-005a` 一并原样归档至 `D:\QuantCore\bridge\`，避免系统临时目录被清理；并略过 `.gitignore` 已有 `/data/` 重复项，仅补 `/logs/`。
+- 同意在 `README.md` 与 `bridge/留言板.txt` 注明当前阶段通信桥采用人工转发/只读审阅模式。

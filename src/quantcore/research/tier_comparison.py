@@ -17,6 +17,7 @@ from quantcore.analytics.metrics import (
     append_trial_registry,
     compute_metrics,
     deflated_sharpe_ratio,
+    oos_trial_summary,
 )
 from quantcore.core.types import RiskConfig, VenueCostConfig
 from quantcore.data.bingx_feed import BingXFeed
@@ -38,6 +39,25 @@ class BuyAndHoldStrategy(BaseStrategy):
 
     def compute_targets(self, history: dict[str, pd.DataFrame], bar_ts: pd.Timestamp) -> dict[str, float]:
         return {self.symbol: 1.0} if self.symbol in history else {}
+
+
+def _strategy_parameters(value: Any) -> Any:
+    if isinstance(value, BaseStrategy):
+        return {
+            "class": type(value).__qualname__,
+            "parameters": {key: _strategy_parameters(item) for key, item in vars(value).items()},
+        }
+    if isinstance(value, (list, tuple)):
+        return [_strategy_parameters(item) for item in value]
+    return value
+
+
+def tier_configuration(spec: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "tier_id": spec["id"], "strategy": _strategy_parameters(spec["strategy"]),
+        "symbols": list(spec["symbols"]), "risk": spec["risk"].model_dump(mode="json"),
+        "costs": spec["costs"].model_dump(mode="json"), "is_swap": spec["is_swap"],
+    }
 
 
 def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: list[str]) -> list[dict[str, Any]]:
@@ -336,6 +356,9 @@ def run_tier_comparison(
     oos_start: str = "2025-06-08",  # 7-day purged embargo gap
     report_dir: Path = Path("reports"),
     sync: bool = True,
+    oos_end: str = "2026-11-28",
+    funding_sync: dict[str, Any] | None = None,
+    registry_path: Path = Path("experiments/trials.jsonl"),
 ) -> dict[str, Any]:
     """Download real BingX 4H Spot & Swap data and run 3-tier IS/OOS + 1x/2x cost comparison."""
     cfg = yaml.safe_load(universe_path.read_text(encoding="utf-8"))
@@ -353,6 +376,11 @@ def run_tier_comparison(
     data_map: dict[str, pd.DataFrame] = {}
     funding_map: dict[str, pd.DataFrame] = {}
     data_meta: dict[str, Any] = {}
+    sync_diagnostics = dict(funding_sync or {})
+    oos_last_open = pd.to_datetime(oos_end, utc=True).normalize() + pd.Timedelta(hours=20)
+    oos_first_open = pd.to_datetime(oos_start, utc=True)
+    expected_bars = pd.date_range(oos_first_open, oos_last_open, freq="4h")
+    expected_funding = expected_bars[expected_bars.hour % 8 == 0]
 
     for sym in top12_swap:
         try:
@@ -375,8 +403,8 @@ def run_tier_comparison(
                     "gaps": 0,
                 }
             # Sync or load REAL BingX historical 8h funding rates
-            if sync or not store.funding_path("bingx", sym).exists():
-                feed.sync_funding_history(sym, start_utc=eval_start)
+            if sync:
+                sync_diagnostics[sym] = feed.sync_funding_history(sym, start_utc="2025-06-01")
             fdf = store.load_funding("bingx", sym)
             if fdf is not None and not fdf.empty:
                 funding_map[sym] = fdf
@@ -388,13 +416,28 @@ def run_tier_comparison(
         except Exception as exc:
             data_meta[sym] = {"error": str(exc)}
 
+    for sym in top12_swap:
+        frame = data_map.get(sym)
+        available = pd.DatetimeIndex(frame["timestamp"]) if frame is not None else pd.DatetimeIndex([])
+        missing = expected_bars.difference(available)
+        if len(missing):
+            raise RuntimeError(f"{sym} is missing {len(missing)} frozen OOS bars; first is {missing[0]}")
+        fdf = funding_map.get(sym)
+        actual = pd.DatetimeIndex(fdf["timestamp"]) if fdf is not None else pd.DatetimeIndex([])
+        covered = len(expected_funding.intersection(actual))
+        data_meta[sym].update(
+            oos_funding_observed=covered,
+            oos_funding_expected=len(expected_funding),
+            oos_funding_coverage_pct=round(covered / len(expected_funding) * 100, 2),
+            funding_sync=sync_diagnostics.get(sym),
+        )
+
     top4_avail = [s for s in top4_swap if s in data_map]
     top12_avail = [s for s in top12_swap if s in data_map]
 
     specs = build_tier_specs(top4_avail, top12_avail, top12_avail)
     rows_out: list[dict[str, Any]] = []
     full_curves: dict[str, pd.DataFrame] = {}
-    all_oos_sharpes: list[float] = []
     oos_daily_returns_by_id: dict[str, list[float]] = {}
 
     for spec in specs:
@@ -411,7 +454,7 @@ def run_tier_comparison(
             for split_name, s_utc, e_utc in (
                 ("full", eval_start, None),
                 ("is", eval_start, is_end),
-                ("oos", oos_start, None),
+                ("oos", oos_start, oos_last_open.isoformat()),
             ):
                 broker = SimulatedBroker(costs)
                 engine = PortfolioEngine(
@@ -431,25 +474,28 @@ def run_tier_comparison(
                 m = compute_metrics(res)
                 key = f"{split_name}_{int(cost_mult)}x"
                 tier_entry[key] = {k: v for k, v in m.items() if not k.startswith("_")}
+                if spec["is_swap"]:
+                    tier_entry[key]["funding_fallback"] = engine.funding_fallback
 
                 if split_name == "full" and cost_mult == 1.0:
                     full_curves[spec["label"]] = res.snapshots
-                if split_name == "oos" and cost_mult == 1.0:
-                    all_oos_sharpes.append(float(m.get("sharpe", 0.0)))
-                    oos_daily_returns_by_id[spec["id"]] = m.get("_daily_returns", [])
+                if split_name == "oos":
+                    if cost_mult == 1.0:
+                        oos_daily_returns_by_id[spec["id"]] = m.get("_daily_returns", [])
                     append_trial_registry(
                         m,
                         metadata={
-                            "study": "tier_comparison_v1",
-                            "tier_id": spec["id"],
-                            "split": "oos",
-                            "cost_mult": 1.0,
+                            "study": "tier_comparison_v1", "split": "oos",
+                            "start_utc": oos_first_open.isoformat(),
+                            "end_utc": oos_last_open.isoformat(),
+                            "cost_mult": cost_mult, **tier_configuration(spec),
                         },
+                        registry_path=registry_path,
                     )
         rows_out.append(tier_entry)
 
-    # Compute Deflated Sharpe Ratio on OOS 1x across all registered trials
-    n_trials = max(2, len(all_oos_sharpes))
+    counts, all_oos_sharpes = oos_trial_summary(oos_start, oos_end, registry_path)
+    n_trials = counts["dsr_n_trials"]
     for entry in rows_out:
         drets = oos_daily_returns_by_id.get(entry["id"], [])
         dsr = deflated_sharpe_ratio(np.array(drets, dtype=float), all_oos_sharpes, n_trials=n_trials)
@@ -462,9 +508,10 @@ def run_tier_comparison(
             "full_start": eval_start,
             "is_window": f"{eval_start}..{is_end}",
             "purged_embargo": f"{is_end}..{oos_start} (7d)",
-            "oos_window": f"{oos_start}..latest",
+            "oos_window": f"{oos_start}..{oos_end}",
         },
         "data_coverage": data_meta,
+        "oos_trials": counts,
         "tiers": rows_out,
     }
 
@@ -477,11 +524,13 @@ def run_tier_comparison(
         "",
         f"- 生成时间 (UTC): `{report['generated_utc']}`",
         f"- 初始模拟本金: `$1,000` | 最小下单额: `$20`（对齐 BingX `ETH/USDT:USDT` 实测 `$16.47` 门槛）",
-        f"- 区间切分: 全段 `{eval_start}..最新` | 样本内 IS `{eval_start}..{is_end}` | 7天净化隔离带 | **真样本外 OOS `{oos_start}..最新`**",
+        f"- 区间切分: 全段 `{eval_start}..最新` | 样本内 IS `{eval_start}..{is_end}` | 7天净化隔离带 | **已冻结 OOS `{oos_start}..{oos_end}`**",
         f"- 成本口径: 现货 `10bps fee + 5bps slip`；永续合约 `5bps fee + 2.5bps slip` + **BingX 实盘历史 8h 资金费率**（缺口时段回退 `0.8bps/8h`）",
-        f"- 治理与偏差声明: ① `top12` 币种池按 2026 年市值/流动性选定，2023–2026 回测含**幸存者/后视偏差**（Top-4 `BTC/ETH/SOL/BNB` 偏差较小）；② `2025-06-08..2026-11-28` 已标记为**已开封半盲集**（见 `configs/research_freeze.yaml`），禁止继续拿该段调参；③ 当前 DSR 尚未达到 `0.95`，仅作前推模拟候选，不可直接作为实盘盈利保证。",
+        f"- 治理与偏差声明: ① `top12` 币种池按 2026 年市值/流动性选定，2023–2026 回测含**幸存者/后视偏差**（Top-4 `BTC/ETH/SOL/BNB` 偏差较小）；② `2025-06-08..2026-11-28` 已标记为**已开封半盲集**（见 `configs/research_freeze.yaml`），禁止继续拿该段调参；③ DSR 采用同一冻结窗口的累计去重记录。",
         "",
-        "## 1. 严格样本外（Purged OOS, 1x 成本 vs 2x 压测）",
+        f"- `trials_raw` {counts['trials_raw']} · `trials_dedup` {counts['trials_dedup']} · `dsr_n_trials` {n_trials}",
+        "",
+        "## 1. 冻结样本外（Purged OOS, 1x 成本 vs 2x 压测）",
         "",
         "| 档位 | OOS 1x 终值 | OOS 1x 年化% | OOS 1x Sharpe | OOS 1x 最大回撤% | OOS 2x 年化% | OOS 2x Sharpe | 年换手(倍) | 费用+资金费($) | DSR |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -510,6 +559,26 @@ def run_tier_comparison(
         md_lines.append(
             f"| {t['label']} | ${f1['final_equity_usd']:.2f} | {f1['cagr_pct']:+.1f}% | {f1['sharpe']:+.2f} | "
             f"{f1['max_drawdown_pct']:.1f}% | {f2['cagr_pct']:+.1f}% | {f1['fills_count']} | {f1['avg_gross_exposure']:.2f}x |"
+        )
+
+    primary = next(t for t in rows_out if t["id"] == "tier3a_balanced_ls_swap")
+    fallback = primary["oos_1x"]["funding_fallback"]
+    md_lines.extend([
+        "",
+        "## 3. 冻结 OOS 资金费率覆盖与 Tier 3A 1x 回退",
+        "",
+        "覆盖率以引擎使用的 UTC 00:00、08:00、16:00 网格为分母。金额只统计实际持仓使用默认费率的现金流。",
+        "",
+        "| 币种 | 实际网格 / 应有 | 覆盖率 | 公共同步停止原因 | 回退期数 | 回退净现金流 USD | 回退绝对金额 USD |",
+        "|---|---:|---:|---|---:|---:|---:|",
+    ])
+    for symbol, item in data_meta.items():
+        stats = fallback.get(symbol, {})
+        stop = (item["funding_sync"] or {}).get("stop_reason", "未执行")
+        md_lines.append(
+            f"| {symbol} | {item['oos_funding_observed']}/{item['oos_funding_expected']} | "
+            f"{item['oos_funding_coverage_pct']:.2f}% | {stop} | {stats.get('periods', 0)} | "
+            f"{stats.get('cashflow_usd', 0):+.4f} | {stats.get('absolute_usd', 0):.4f} |"
         )
 
     md_lines += [

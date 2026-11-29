@@ -5,7 +5,7 @@
   "hourly_call_limit": 4,
   "timeout_sec": 180,
   "claude_cli_path": "",
-  "default_model": "claude-opus-4-5",
+  "default_model": "claude-opus-5-5",
   "effort": "medium",
   "read_only_subdirs": [
     "src",

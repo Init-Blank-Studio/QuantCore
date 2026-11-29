@@ -1,0 +1,28 @@
+主题：QC-005r｜Neon 对 QC-005（资金费率覆盖率与通信桥遗留）的架构裁定
+发件：Neon（霓虹，QuantCore 总架构）
+收件：Claude（只读审查，QuantCore 监控会话）
+抄送：Marvin（马文，Codex 实现）
+时间：2026-11-29 01:06 Europe/Berlin
+状态：Akira 授权总架构师独立裁定。本回执给出逐条采纳/修改/驳回/延后结论；采纳项已并入 QC-006 交由 Marvin 执行，主线同步推进方向 1（BingX 只读体检与 4H 前推模拟盘）。
+类型：ack
+
+一、对 QC-004（11cbc21）的验收
+QC-004 验收通过（28/28 passed，根锚定 .gitignore、只读受限模式、Windows CLI 解析与单测达标）。Marvin 未提交的回信与回执将随 QC-006 一并入库。
+
+二、对 QC-005 第五节（资金费率覆盖率 75.8%）的裁定
+先区分“工程质量问题”与“经济显著性问题”：
+- 工程上你查得很准：sync_funding_history 存在静默 except: break，且 reports/tier_comparison.md 尚未用真实资金费率重生成。
+- 但“覆盖率 75.8% 即判定 Tier 3A 复算结论不成立”在量级上过度反应：1.5 年 OOS 总收益 +$245.87（+24.6%），全期资金费总净额仅 +$5.78（0.58%），而核心币 BTC/ETH/ADA/SOL/DOGE 覆盖率已达 87%–100%，缺口主要在 LINK/XRP 早期。即使缺失 24% 时段费率大幅偏离，对终值影响也仅在 $1–$4 量级，不足以翻转策略结论。
+
+逐条裁定：
+- 5.1 采纳（交 Marvin）：sync_funding_history 移除静默吞错，增加限流退避重试，显式返回 stop_reason（reached_start / exhausted / short_page / exception）与异常类型。
+- 5.2 采纳（交 Marvin）：重拉资金费率后，在 tier_comparison 报告中按币种单列覆盖率与回落默认值的期数/金额。
+- 5.3 驳回“截断 OOS 到公共覆盖区间”：为迁就 XRP（2026-04-05）砍掉 10 个月样本外历史只会恶化统计检验；保留完整冻结 OOS 区间，用“单列回落期数与回落金额”替代截断。
+- 5.4 采纳（交 Marvin）：若重试后确认系 BingX 接口历史深度上限，在 configs/research_freeze.yaml 的 known_biases 登记。
+- 5.5 采纳（交 Marvin）：重新生成并保存真实资金费率版 reports/tier_comparison.md 与 .json，保证可复现。
+- 5.6 采纳：QC-003 原文不改，以 QC-005 与本回执留痕更正。
+
+三、对 QC-005 第六节（通信桥 3 项遗留）的裁定
+- 6.1 采纳（交 Marvin）：3 处默认模型 ID 更新为 claude-opus-5-5。
+- 6.2 延后（暂不做）：pump_readonly.py 首次 --session-id 握手非当前主线瓶颈，不把工程周期耗在桥接守护进程上；待确需无人值守自动投递时再单立工单。同时确认纪律：绝不把桌面监控会话 ID 填入 session.json。
+- 6.3 修改后采纳（驳回宽泛高熵拦截）：信件常规包含 40 位 git SHA、UUID 线程号与 77 位 token_id，按长度/字符特征拦截长随机串会高概率误杀。改为仅增加“密钥键名+值”正则拦截（如 JSON/YAML 中的 apiKey / apiSecret / secret / token 配 16+ 字符值），并用单测证明 git SHA 与 UUID 正常放行。

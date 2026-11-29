@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +14,9 @@ import pandas as pd
 from quantcore.data.store import TIMEFRAME_SECONDS, ParquetStore, ValidationReport
 
 
+logger = logging.getLogger(__name__)
+
+
 class BingXFeed:
     """Public read-only BingX historical & live OHLCV / funding feed."""
 
@@ -19,6 +24,7 @@ class BingXFeed:
         self.store = store or ParquetStore(Path("data"))
         self.exchange = ccxt.bingx({"enableRateLimit": True, "timeout": 20000})
         self._markets_loaded = False
+        self._last_funding_request = float("-inf")
 
     def ensure_markets(self) -> dict:
         if not self._markets_loaded:
@@ -40,9 +46,9 @@ class BingXFeed:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
         step_ms = TIMEFRAME_SECONDS[timeframe] * 1000
 
-        start_ms = int(pd.Timestamp(start_utc, tz="UTC").timestamp() * 1000)
+        start_ms = int(pd.to_datetime(start_utc, utc=True).timestamp() * 1000)
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        end_ms = int(pd.Timestamp(end_utc, tz="UTC").timestamp() * 1000) if end_utc else now_ms
+        end_ms = int(pd.to_datetime(end_utc, utc=True).timestamp() * 1000) if end_utc else now_ms
         # Only keep strictly closed bars (open_time + step_ms <= end_ms)
         last_closed_open_ms = ((end_ms // step_ms) - 1) * step_ms
 
@@ -106,6 +112,7 @@ class BingXFeed:
         symbol: str,
         timeframe: str,
         start_utc: str = "2022-01-01",
+        *, repair_from_utc: pd.Timestamp | None = None,
     ) -> ValidationReport:
         """Incrementally update local Parquet OHLCV store for a symbol/timeframe."""
         path = self.store.ohlcv_path("bingx", symbol, timeframe)
@@ -117,6 +124,11 @@ class BingXFeed:
                 step_sec = TIMEFRAME_SECONDS[timeframe]
                 next_ts = existing["timestamp"].iloc[-1] + pd.Timedelta(seconds=step_sec)
                 fetch_start = next_ts.isoformat()
+                if repair_from_utc is not None and repair_from_utc < next_ts:
+                    cached_grid = pd.date_range(repair_from_utc, next_ts, freq=pd.Timedelta(seconds=step_sec), inclusive="left")
+                    missing = cached_grid.difference(pd.DatetimeIndex(existing["timestamp"]))
+                    if len(missing):
+                        fetch_start = missing[0].isoformat()
 
         try:
             new_df = self.fetch_ohlcv_range(symbol, timeframe, start_utc=fetch_start)
@@ -131,61 +143,76 @@ class BingXFeed:
             combined = new_df
         return self.store.save_ohlcv("bingx", symbol, timeframe, combined)
 
+    def _fetch_funding_page(self, symbol: str, limit: int, end: int | None) -> list[dict]:
+        params = {} if end is None else {"endTime": end}
+        for attempt in range(4):
+            delay = 1.05 - (time.monotonic() - self._last_funding_request)
+            if delay > 0:
+                time.sleep(delay)
+            self._last_funding_request = time.monotonic()
+            try:
+                return self.exchange.fetch_funding_rate_history(symbol, limit=limit, params=params)
+            except ccxt.NetworkError:
+                if attempt == 3:
+                    raise
+                time.sleep(2 ** attempt)
+        raise AssertionError("unreachable")
+
     def sync_funding_history(
         self,
         symbol: str,
         start_utc: str = "2023-07-01",
-        limit_per_call: int = 100,
-    ) -> int:
-        """Download historical 8h funding rates for a BingX perpetual swap via backward endTime pagination."""
-        self.ensure_markets()
-        start_ms = int(pd.Timestamp(start_utc, tz="UTC").timestamp() * 1000)
-        end_cursor: int | None = None
-        records: dict[int, float] = {}
+        limit_per_call: int = 1000,
+    ) -> dict:
+        """Fetch settled rates backwards, keeping observable fetch and cache coverage distinct."""
+        start_ms = int(pd.to_datetime(start_utc, utc=True).timestamp() * 1000)
+        end_cursor = None
+        fetched = {}
+        diagnostic = dict(stop_reason="exhausted", error_type=None, error_msg=None)
+        try:
+            self.ensure_markets()
+            last_page_short = False
+            for _ in range(80):
+                for _ in range(3):
+                    batch = self._fetch_funding_page(symbol, limit_per_call, end_cursor)
+                    page = {
+                        int(item["timestamp"]): float(item["fundingRate"])
+                        for item in batch
+                        if item.get("timestamp") is not None and item.get("fundingRate") is not None
+                        and math.isfinite(float(item["fundingRate"]))
+                        and (end_cursor is None or int(item["timestamp"]) <= end_cursor)
+                    }
+                    if page:
+                        break
+                if not page:
+                    if last_page_short:
+                        diagnostic["stop_reason"] = "short_page"
+                    break
+                last_page_short = len(batch) < limit_per_call
+                oldest = min(page)
+                fetched.update({ts: rate for ts, rate in page.items() if ts >= start_ms})
+                if oldest <= start_ms:
+                    diagnostic["stop_reason"] = "reached_start"
+                    break
+                end_cursor = oldest - 1
+        except (ccxt.BaseError, ValueError, TypeError) as exc:
+            diagnostic.update(stop_reason="exception", error_type=type(exc).__name__, error_msg=str(exc))
+            logger.warning("BingX public funding sync %s: %s: %s", symbol, type(exc).__name__, exc)
 
-        # Merge with any existing cached funding data to avoid re-downloading
         existing = self.store.load_funding("bingx", symbol)
-        if existing is not None and not existing.empty:
-            for ts, rate in zip(existing["timestamp"], existing["funding_rate"]):
-                records[int(pd.Timestamp(ts).timestamp() * 1000)] = float(rate)
-
-        for page in range(80):  # Up to ~8,000 8h intervals (~7+ years)
-            if end_cursor is not None and end_cursor < start_ms:
-                break
-            req_params = {} if page == 0 else {"endTime": end_cursor}
-            try:
-                batch = self.exchange.fetch_funding_rate_history(
-                    symbol,
-                    limit=limit_per_call,
-                    params=req_params,
-                )
-            except Exception:
-                break
-            if not batch:
-                break
-
-            min_ts_in_batch: int | None = None
-            for item in batch:
-                ts = item.get("timestamp")
-                rate = item.get("fundingRate")
-                if ts is None or rate is None:
-                    continue
-                ts_i = int(ts)
-                if min_ts_in_batch is None or ts_i < min_ts_in_batch:
-                    min_ts_in_batch = ts_i
-                if ts_i >= start_ms:
-                    records[ts_i] = float(rate)
-
-            if min_ts_in_batch is None or (end_cursor is not None and min_ts_in_batch >= end_cursor):
-                break
-            if min_ts_in_batch <= start_ms or len(batch) < limit_per_call:
-                break
-            end_cursor = min_ts_in_batch - 1000
-            time.sleep(0.05)
-
-        if not records:
-            return 0
-        rows = [{"timestamp": ts, "funding_rate": rate} for ts, rate in sorted(records.items())]
-        df = pd.DataFrame(rows)
-        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-        return self.store.save_funding("bingx", symbol, df)
+        records = dict(zip(
+            (int(ts.timestamp() * 1000) for ts in existing["timestamp"]),
+            existing["funding_rate"],
+        )) if existing is not None and not existing.empty else {}
+        records.update(fetched)
+        if fetched:
+            history = pd.DataFrame(sorted(records.items()), columns=["timestamp", "funding_rate"])
+            history["timestamp"] = pd.to_datetime(history["timestamp"], unit="ms", utc=True)
+            self.store.save_funding("bingx", symbol, history)
+        diagnostic.update(
+            rows=sum(ts >= start_ms for ts in records),
+            fetched_rows=len(fetched),
+            fetched_start_utc=pd.to_datetime(min(fetched), unit="ms", utc=True).isoformat() if fetched else None,
+            fetched_end_utc=pd.to_datetime(max(fetched), unit="ms", utc=True).isoformat() if fetched else None,
+        )
+        return diagnostic

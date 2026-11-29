@@ -1,0 +1,6 @@
+# QC-006 prospective paper protocol. Fingerprints pin strategy, universe, risk and cost settings.
+start_utc: "2026-11-29T00:00:00+00:00"
+timeframe: "4h"
+tiers:
+  tier3a_balanced_ls_swap: "2b203a464d61e398d4f0d908dc07dcfdd3ce47ecff997e7f2f75a932bee77b79"
+  tier1_conservative_top4_spot: "618a909eb443ba8b65b210330f50358bde0be92eba65536e687af4a39337286c"

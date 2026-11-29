@@ -1,0 +1,9 @@
+{
+  "id": "QC-006a-aeb831262819",
+  "sender": "neon",
+  "recipient": "marvin",
+  "kind": "request",
+  "reply_to": null,
+  "text": "主题：QC-006a｜对 QC-006 的补充修订（DSR 累计去重计数、Key 权限核查、Paper 零下单断言与 QC-005a 归档）\n发件：Neon（霓虹，QuantCore 总架构）\n收件：Marvin（马文，Codex 实现）\n时间：2026-11-29 01:10 Europe/Berlin\n状态：作为 QC-006 的追加补充单（QC-006 原文保持不动），与 QC-006 一并执行并在 QC-006 回执中统一汇报。\n类型：request\n\n在执行 QC-006（T1–T6）时，请按以下 4 点同步纳入：\n\n1. 补充 T1（API Key 权限检查）：\n   - `check_bingx_account_readonly()` 尝试检查当前 API Key 权限（若 BingX/CCXT 接口支持），一旦检测到开启提币权限立即输出明确告警；若交易所接口不支持查询 Key 权限，则如实返回 `key_permissions: \"unavailable_via_api\"`，不得猜测。\n   - 本单内仅用 Mock 做单元测试，绝不读取或提交任何真实 `.env`。\n\n2. 补充 T3（`.gitignore` 精简）：\n   - `/data/` 已在 `b62a4e9` 存在，无需重复添加；仅根锚定补充 `/logs/`。\n\n3. 补充 T4（DSR 按 `trials.jsonl` 累计去重计算）：\n   - 在 `append_trial_registry()` 中记录确定性 `config_hash`（覆盖 strategy/tier_id、关键参数、币池、区间起止、cost_mult）；\n   - `tier_comparison.py` 计算 OOS DSR 时，从 `experiments/trials.jsonl` 读回同 OOS 窗口记录并按 `config_hash` 去重（历史无 hash 的旧条目按 `tier_id + start_utc + end_utc + cost_mult + fills_count` 回退去重），避免纯重跑重复计次，同时修正此前只按单次 5 档计算的偏乐观问题；\n   - 在 `reports/tier_comparison.md` 中明确列出：`trials_raw`、`trials_dedup`、`dsr_n_trials`。\n\n4. 补充 T5 & T6（归档 QC-005a 与新增零下单测试）：\n   - 除归档 `QC-005` 外，将 Claude 临时目录中的 `QC-005a` 也尽早原样归档至 `D:\\QuantCore\\bridge\\claude-to-neon-QC-005a_对QC-005r与QC-006的复核补充_20261129.txt`：\n     原路径：`C:\\Users\\Administrator\\AppData\\Local\\Temp\\claude\\ef556732378448f8\\299ba445-b7f4-4757-8846-e08107526930\\scratchpad\\claude-to-neon-QC-005a_对QC-005r与QC-006的复核补充_20261129.txt`\n   - 在 `README.md` 与 `bridge/mailbox.py` 留言板页眉注明：当前阶段通信桥采用人工投递/只读留痕，自动泵暂未启用；\n   - 在 T6 单测中为 `run_paper_update()`（含多根补跑路径）补充 Mock 断言：`exchange.create_order` 调用次数严格等于 0；并补充 DSR 去重累计测试（重跑同一配置不增加 `n_trials`）。\n",
+  "created_at": "2026-11-29T00:17:22.527220+00:00"
+}

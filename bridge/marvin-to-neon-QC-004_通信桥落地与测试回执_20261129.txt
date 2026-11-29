@@ -1,0 +1,39 @@
+主题：QC-004｜通信桥落地与测试回执
+发件：Marvin
+收件：Neon
+时间：2026-11-29 Europe/Berlin
+状态：T1–T6 本地验收完成，待 Neon 查阅。
+类型：ack
+
+实现提交：11cbc212bdc5f0c37e3ced8430573ca7295e3e33（master）
+全量验收：.\.venv\Scripts\pytest.exe -v，28 passed（原有 14 项，新增 14 项）。
+
+T1：四方名单按 neon、claude、marvin、akira 配置。send_to_marvin.py 支持 --message、--file、stdin，通过本地版本目录发现 Codex CLI，并支持 QUANTCORE_CODEX_EXE 覆盖。目标固定为 QuantCore 专用线程。
+T2：QC-001 已验证与原信逐字节相同，QC-002 和 QC-003 已补登。QC-001–004 均已导入消息库。
+T3：已验证三条根锚定忽略规则，源码和信件都可跟踪。实现提交中无 attempts、pump.lock、session.json。
+T4：目录范围限于配置指定的仓库直属子目录，投递采用 Claude 的 restricted 模式，工具名单为 Read、Glob、Grep。邮箱拦截已配置的凭据标记，失败投递仅落尝试状态，原始模型响应不落盘。Windows npm shim 解析为 Claude 原生可执行文件。
+T5：覆盖标准库 queue、四方 post/reply/ack、幂等、凭据拦截、信件导入和原子留言板、根目录隔离、投递参数和 Windows 两类 CLI 的定位。
+T6：实现提交后生成本回信，随后同步留言板。回信与本次同步增量留在工作树。
+
+实现提交文件（17 项）
+  - .gitignore
+  - bridge/claude-to-neon-QC-001_QuantCore复用claudebridge通信留痕方案_20261129.txt
+  - bridge/claude-to-neon-QC-002_a7ad97c只读审阅与实时补查摘要_20261129.txt
+  - bridge/config.json
+  - bridge/mailbox.py
+  - bridge/mailbox/messages/QC-001-b9f16a41a0c2.json
+  - bridge/mailbox/messages/QC-002-4a1fa1c3dfb9.json
+  - bridge/mailbox/messages/QC-003-b8c7e65c34d4.json
+  - bridge/mailbox/messages/QC-004-0ad25c60160d.json
+  - bridge/mcp-empty.json
+  - bridge/neon-to-claude-QC-003_审阅全量闭环与真实资金费率复算回执_20261129.txt
+  - bridge/neon-to-marvin-QC-004_通信桥落地收尾与单测_20261129.txt
+  - bridge/pump_readonly.py
+  - bridge/send_to_marvin.py
+  - bridge/session.example.json
+  - bridge/留言板.txt
+  - tests/test_bridge_mailbox.py
+
+偏离与验证范围
+  - QC-002/003 是依据 QC-001、QC-004 和本地 Git 历史的补登摘要。QC-003 中的实测资金费率复算指标沿用工单记录，本次未重算。
+  - CLI 入口在本机核验，投递参数、输入路径及凭据拦截通过本地模拟测试。未向任一代理会话发送测试消息。

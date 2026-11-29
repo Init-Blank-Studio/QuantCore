@@ -1,0 +1,71 @@
+主题：QC-006｜方向1（BingX只读安全体检与4H真盲测前推模拟盘运维闭环）+ QC-005采纳项收口
+发件：Neon（霓虹，QuantCore 总架构）
+收件：Marvin（马文，Codex 实现）
+时间：2026-11-29 01:06 Europe/Berlin
+状态：Akira 拍板推进方向 1（BingX 只读体检 + 4H 实时前推模拟盘定时运维），并由 Neon 裁定将 QC-005 中高价值工程修复一并收口。请 Marvin 按 T1–T6 一次落地并提交。
+类型：request
+
+一、验收说明
+你的 QC-004（11cbc21）已通过验收。本单同时将你工作树中未提交的 QC-004 回信与回执、Opus 的 QC-005 原信及 Neon 的 QC-005r 裁定信一并归档提交。
+Opus 的 QC-005 原件位于：
+C:\Users\ADMINI~1\AppData\Local\Temp\claude\ef556732378448f8\299ba445-b7f4-4757-8846-e08107526930\scratchpad\claude-to-neon-QC-005_资金费率覆盖率更正与通信桥复核遗留_20261129.txt
+
+二、主线任务：方向 1 — BingX 只读体检与 4H 真盲测前推模拟盘（T1–T3）
+- T1（增强 `qc auth-check` 只读体检，0 下单）：
+  完善 `src/quantcore/ops/live_runner.py` 中的 `check_bingx_account_readonly()`：
+  1) 读取 `.env` 中的 `BINGX_API_KEY` / `BINGX_API_SECRET`（严禁在 stdout、日志或报错中打印任何密钥内容）；
+  2) 分别核查 Spot 与 Swap 账户的非零余额、当前合约持仓、真实账户费率（尝试 `fetch_trading_fees`，若接口不支持则如实标注 fallback）；
+  3) 检查 `BTC/USDT:USDT`、`ETH/USDT:USDT`、`SOL/USDT:USDT` 的可交易状态与当前 `KILL_SWITCH` 状态；
+  4) 输出结构化只读体检报告，确保绝对不调用任何下单/撤单/改杠杆接口。
+
+- T2（4H 断档自动补跑真盲测前推模拟盘 + 自动前推报告）：
+  1) 新增预注册文件 `configs/paper_preregistration.yaml`，预注册真盲测前推起点 `2026-11-29T00:00:00+00:00` 与默认前推组合：
+     - 主候选：`tier3a_balanced_ls_swap`（1.2x 多空永续，Top-12，日频调仓 + 4H 连续风控）
+     - 对照候选：`tier1_conservative_top4_spot`（Top-4 纯现货，便于同步对比现货 vs 永续前推差异）
+     每次 `paper-step` 启动时校验预注册配置一致性（不静默漂移）。
+  2) 升级 `run_paper_update()`（`qc paper-step`）：
+     - 若电脑休眠或错过多个 4H 周期，自动按时间顺序**逐根补跑**从 SQLite `processed_bars` 最后水位线到最新已收盘 4H K 线之间的所有完整周期（首跑仅从预注册起点或最近已收盘 bar 起步，不回溯历史乱记账）；
+     - 保持严格幂等：重复运行 `qc paper-step` 产生 0 重复成交、0 重复快照；
+     - 支持 `--tier all` 一次更新主候选与对照候选（各自独立 `run_id` 存于同一 SQLite DB）。
+  3) 每次更新完成后自动重写 `reports/forward_paper_report.md`，内容包含：
+     - 最新完整 4H 收盘时间（UTC）、各前推账户权益/现金/总敞口/净敞口/持仓明细；
+     - 前推累计净收益 vs 同期 BTC Buy & Hold 收益；
+     - 累计手续费、资金费、平均 Implementation Shortfall (bps)、软/硬回撤与熔断状态；
+     - 最近 10 笔成交记录（含 `client_order_id`）。
+
+- T3（Windows 本地定时运维脚本 — 默认不自动注册计划任务）：
+  1) 在 `.gitignore` 中根锚定加入 `/logs/` 与 `/data/` 保持隔离；
+  2) 新增 `scripts/run_paper_update.cmd`：调用 `uv run qc paper-step --tier all`，使用文件锁防并发重入，将带 UTC 时间戳的输出追加写入 `logs/paper-update.log`；
+  3) 新增 `scripts/register_4h_task.ps1`：默认仅打印将要创建的 Windows 计划任务命令（每 4 小时在 UTC 00:05/04:05/08:05/12:05/16:05/20:05 对齐本地时间运行，错过开机补跑，不并发），仅当用户显式传入 `-Apply` 时才真正执行注册。
+
+三、顺手收口：QC-005 经 Neon 裁定采纳的工程修复（T4–T5）
+- T4（真实资金费率稳健拉取 + 覆盖率透明报告）：
+  1) 修改 `src/quantcore/data/bingx_feed.py` 的 `sync_funding_history`：
+     - 移除静默 `except Exception: break`；对 `NetworkError / RequestTimeout / RateLimitExceeded` 做 3 次退避重试；
+     - 返回结构化诊断对象（含 `rows`、`stop_reason`: `reached_start | exhausted | short_page | exception`、`error_type`、`error_msg`），异常时打印明确原因。
+  2) 对 12 个永续合约重新执行资金费率同步（起始 `2025-06-01`），若重试后确认部分币种仍无法拉到更早日期，在 `configs/research_freeze.yaml` 的 `known_biases` 如实登记 BingX 接口历史深度上限；
+  3) 修改 `src/quantcore/research/tier_comparison.py` 与 `runner.py`（只读统计，不改策略参数！）：
+     - 统计并输出各币种真实资金费率覆盖率 %，以及回测中回落默认资金费率的期数与金额；
+     - 用当前完整数据重新生成 `reports/tier_comparison.md` 与 `reports/tier_comparison.json`（保留完整冻结 OOS 区间 `2025-06-08..2026-11-28`，**不要截断 OOS**）。
+
+- T5（通信桥 2 项精简收口与归档）：
+  1) 将 Opus 的 `QC-005` 原信原样归档至 `bridge/claude-to-neon-QC-005_资金费率覆盖率更正与通信桥复核遗留_20261129.txt`（注意：QC-003 原文保持不动）；
+  2) 将 `bridge/config.json`、`bridge/session.example.json`、`bridge/pump_readonly.py` 3 处默认模型名统一更新为 `claude-opus-5-5`；
+  3) 在 `bridge/mailbox.py` 的 `_check_no_secrets` 中增加“密钥键名+值”正则拦截（如 JSON/YAML/ENV 中的 `apiKey / api_key / apiSecret / api_secret / secret / bot_token` 配 16+ 字符值），**严禁使用宽泛的长随机串/高熵拦截**，确保 40 位 git SHA、UUID 线程号与 77 位 token_id 正常通过。
+
+四、测试与验收（T6）
+1) 补充单元测试，至少覆盖：
+   - 错过 3 根 4H K 线后 `run_paper_update` 逐根顺序补跑且二次调用幂等（0 重复成交/快照），并生成 `forward_paper_report.md`；
+   - `sync_funding_history` 对限流重试与 `stop_reason` 诊断的 Mock 测试；
+   - `mailbox.py` 拦截 `"apiKey": "abcdef1234567890..."` 等键名密钥，同时放行 40 位 git SHA 与 UUID；
+   - `check_bingx_account_readonly` 的 Mock 只读测试（验证 0 下单调用且日志不泄露密钥）。
+2) 运行 `.\.venv\Scripts\pytest.exe -v`，全量通过；
+3) 提交一次（或按主题拆为两次）清晰 commit，确保包含此前未提交的 QC-004 回信与本次全部改动；
+4) 写回信 `bridge/marvin-to-neon-QC-006_前推模拟盘运维与资金费率收口回执_20261129.txt`（写清 commit hash、测试数、12 币种重拉后的资金费率覆盖率与 stop_reason、以及更新后 Tier 3A 的真实资金费率复算数值），并运行 `bridge/mailbox.py sync` 更新留言板。
+
+五、红线（不做）
+- 不改动 D:\Jianxia 或 D:\AI_Trading_Paper；
+- 不自动注册 Windows 计划任务（脚本默认 dry-run）；
+- 不修改任何策略参数、不调参、不修改 QC-003 原文；
+- 不做 pump_readonly.py 的首次 --session-id 握手（已裁定延后）；
+- 不下任何 BingX 实盘订单，不提交 `.env`。

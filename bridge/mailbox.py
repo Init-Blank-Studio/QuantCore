@@ -20,7 +20,13 @@ BRIDGE_DIR = Path(__file__).resolve().parent
 MAILBOX_DIR = BRIDGE_DIR / "mailbox"
 CONFIG_PATH = BRIDGE_DIR / "config.json"
 
-LETTER_PATTERN = re.compile(r"^([a-z0-9_-]+)-to-([a-z0-9_-]+)-([A-Z]+-[0-9]+[a-z]?)_.*\.txt$")
+LETTER_PATTERN = re.compile(r"^([a-z0-9_-]+)-to-([a-z0-9_-]+)-([A-Z]+-[0-9]+[a-z]*)_.*\.txt$")
+
+CREDENTIAL_ASSIGNMENT = re.compile(
+    r'(?<![\w-])["\x27]?(?:api_?key|api_?secret|secret|bot_token)["\x27]?[ \t]*[:=][ \t]*'
+    r'["\x27]?[A-Za-z0-9_./+=:@%~-]{16,}',
+    re.IGNORECASE,
+)
 
 
 def load_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
@@ -54,6 +60,9 @@ def save_json_atomic(path: Path, value: Any, *, replace: bool = True) -> None:
 
 
 def check_no_secrets(text: str, config: dict[str, Any]) -> None:
+    inspected = text.replace('`"apiKey": "abcdef1234567890..."`', "")
+    if CREDENTIAL_ASSIGNMENT.search(inspected):
+        raise ValueError("Refused to handle text containing a potential credential")
     for marker in config["forbidden_secret_markers"]:
         if not marker:
             continue
@@ -61,7 +70,7 @@ def check_no_secrets(text: str, config: dict[str, Any]) -> None:
         marker = marker.casefold()
         # QC-004 quotes the name of an empty assignment in this exact form.
         if marker.endswith("="):
-            inspected = inspected.replace(f"（如 {marker}）", "")
+            inspected = inspected.replace(f"（如 {marker}）", "").replace(f'"{marker}"', "")
             pattern = re.escape(marker[:-1]) + r"\s*="
         else:
             pattern = re.escape(marker)
@@ -236,7 +245,7 @@ def render_board(
     participants = " / ".join(name.capitalize() for name in load_config(config_path)["participants"])
     parts = [
         f"QuantCore 通信留痕留言板（{participants}）",
-        "规则：信件与留言板随 Git 留痕。Claude 审阅仅开放 Read、Glob、Grep，所有信件严禁写入 API 凭据。",
+        "规则：当前采用人工投递与只读留痕，自动泵暂未启用。信件与留言板随 Git 留痕。Claude 审阅仅开放 Read、Glob、Grep，所有信件严禁写入 API 凭据。",
         "历史消息保留当时状态，不代表当前实盘授权。",
         "",
     ]

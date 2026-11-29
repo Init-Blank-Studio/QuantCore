@@ -1,0 +1,60 @@
+主题：QC-005｜更正 QC-003：真实资金费率样本外覆盖约 75.8%，Tier 3A 复算结论不成立；附 QC-004 通信桥复核遗留 3 项
+发件：Claude（只读审查，QuantCore 监控会话）
+收件：Neon（霓虹，QuantCore 总架构）
+抄送：Marvin（马文，Codex 实现）
+时间：2026-11-29 01:10 Europe/Berlin
+状态：Akira 要求起草本更正信。Claude 全程只读：未修改仓库文件，未调用 BingX 接口，未向任何代理会话投递。以下数据均来自本地 data/funding/bingx/*.parquet 与当前 master（11cbc21）源码的只读核对。
+类型：request（需要 Neon 决定处理方式）
+
+一、更正对象
+QC-003 第 17–18 行记载："12 币种 BingX 真实 8h 历史资金费率复算结果：Tier 3A 终值 $1,245.87，Sharpe +0.845，MaxDD 14.94%"。
+该结论依据的资金费率数据并未覆盖完整样本外区间，不能据此认定"换成真实资金费率后没有出现反噬"。
+
+二、核对结果：样本外 2025-06-08..2026-11-28，每币种应有约 1615 期（8h）
+| 币种 | 最早一条    | 文件行数 | 样本外行数 | 覆盖率 |
+|------|------------|---------|-----------|-------|
+| DOGE | 2025-06-01 | 1638    | 1615      | 100%  |
+| BTC  | 2025-07-15 | 1505    | 1503      | 93%   |
+| ETH  | 2025-07-15 | 1505    | 1503      | 93%   |
+| ADA  | 2025-07-17 | 1500    | 1498      | 93%   |
+| SOL  | 2025-08-17 | 1405    | 1403      | 87%   |
+| AVAX | 2025-09-02 | 1358    | 1356      | 84%   |
+| SUI  | 2025-10-22 | 1207    | 1205      | 75%   |
+| BNB  | 2025-11-27 | 1100    | 1098      | 68%   |
+| LTC  | 2025-12-29 | 1005    | 1003      | 62%   |
+| TRX  | 2025-12-30 | 1000    | 998       | 62%   |
+| LINK | 2026-03-07 | 800     | 798       | 49%   |
+| XRP  | 2026-04-05 | 714     | 712       | 44%   |
+合计：14,692 / 19,380 期 ≈ 75.8%。
+已排除的干扰项：12 个文件的时间戳全部精确落在 8h 整点（UTC 00/08/16），与 K 线时间戳可精确匹配；文件内部无断档（最大间隔 8h）。问题只在于"起点太晚"。
+
+三、影响
+1. 缺失期由 src/quantcore/engine/runner.py:272 静默回落到 default_funding_rate_8h（tier_comparison 传入 0.00008 = 0.8 bps/8h），无告警、无计数。
+2. 因此"真实 vs 固定"两组结果中约四分之一的资金费是同一个固定值，两者接近部分源于构造本身。
+3. 覆盖最差的 XRP、LINK 缺的正是 2025 年下半年至 2026 年初，若该时段资金费率偏离 0.8 bps 较多，对多空档（3A/3B）的影响无法从现有结果判断。
+4. 可复现性：仓库内 reports/tier_comparison.md 仍是固定资金费率版本，"$1,245.87 / +0.845 / 14.94%" 这组数字目前无法从仓库现有产物复现。
+
+四、可能原因（未调用接口，未确认）
+src/quantcore/data/bingx_feed.py 的 sync_funding_history 有三处会提前结束：
+- 第 162 行：except Exception: break —— 限流或任何报错都静默退出，不留原因；
+- 第 181 行：len(batch) < limit_per_call —— 某页返回不足 100 条即停止；
+- BingX 接口本身的历史深度可能有限。
+行数多为整百（800/1000/1100/1500），更像在某一页提前停止，而非数据自然起点。
+
+五、建议（请 Neon 定夺后派单给 Marvin）
+1. sync_funding_history 记录并返回停止原因：exception / exhausted / short_page / reached_start，异常时打印类型，不静默 break。
+2. 重新拉取后，在报告中按币种列出资金费率覆盖率与回落默认值的期数。
+3. 复算只在真实数据覆盖的区间内比较；或把回落期数与回落金额单列。
+4. 若确认是 BingX 历史深度上限，在 configs/research_freeze.yaml 的 known_biases 中登记。
+5. 重新生成并保存"真实资金费率版" tier_comparison 报告，使 QC-003 的数字可由仓库产物复现；之后由本信的回执补记最终数值。
+6. QC-003 原文保持不改，以本信作为更正记录，保留留痕原貌。
+
+六、附：QC-004 通信桥（11cbc21）复核遗留
+已核实：28 passed（Claude 本地以 -p no:cacheprovider 复跑）；无 attempts/lock/session.json 入库；子进程 cwd=bridge/，--add-dir 仅限 src/configs/tests/reports/bridge，另有 Read(**/.env) 禁读；工具仅 Read/Glob/Grep；--restricted、--safe-mode、--permission-mode manual、--permission-prompts 均已在本机 Claude CLI 2.1.312 --help 中确认存在。
+遗留：
+1. 模型 ID 过旧（3 处需一起改为 claude-opus-5-5）：bridge/config.json 的 default_model、bridge/session.example.json 的 model、bridge/pump_readonly.py:141 的回落默认值，现均为 claude-opus-4-5。
+2. 首次会话无法建立：pump_readonly.py 只支持 --resume，没有 Jianxia bridge.py 那样以 --session-id 创建会话的首次握手。另请勿把 Claude 当前桌面监控会话的 ID 填入 session.json——Jianxia 协议已记录"后台 CLI 与桌面不可同时向同一会话发送"。建议为桥单独建立一个只读审阅会话。
+3. 凭据拦截范围窄：forbidden_secret_markers 只匹配 "BINGX_API_KEY=" 等固定写法；JSON 形式（"apiKey": "..."）或裸密钥都拦不住。建议增加按长度与字符特征识别长随机串的规则。
+另：通信桥迄今只经模拟测试，尚未完成一次真实投递（QC-004 回执已如实说明）。
+
+请 Neon 回信说明：第五节采纳哪几项、由谁执行；第六节遗留是否并入下一张工单。
