@@ -158,6 +158,42 @@ class BingXFeed:
                 time.sleep(2 ** attempt)
         raise AssertionError("unreachable")
 
+    def _repair_funding_grid(
+        self, symbol: str, start: int, fetched: dict[int, float], cached: dict[int, float],
+    ) -> tuple[int, int, str | None]:
+        """Ask for small pages around holes left by the main pagination pass."""
+        step = 8 * 60 * 60 * 1000
+        first = ((start + step - 1) // step) * step
+        missing = set(range(first, max(fetched) + 1, step)) - fetched.keys() - cached.keys()
+        pages = added = 0
+        try:
+            while missing and pages < 20:
+                deadline = max(missing)
+                page = self._fetch_funding_page(symbol, 100, deadline)
+                pages += 1
+                rates = self._funding_page_rates(page, deadline)
+                present = missing.intersection(rates)
+                added += len(present)
+                fetched.update({ts: rate for ts, rate in rates.items() if ts >= start})
+                # A successful page covers its observed interval. If it starts after the
+                # requested slot or is empty, probe the next earlier unresolved slot.
+                earliest = min(rates, default=deadline)
+                missing = {ts for ts in missing if ts < earliest}
+        except (ccxt.BaseError, ValueError, TypeError) as exc:
+            logger.warning("BingX public funding gap repair %s: %s: %s", symbol, type(exc).__name__, exc)
+            return pages, added, type(exc).__name__
+        return pages, added, None
+
+    @staticmethod
+    def _funding_page_rates(batch: list[dict], end: int | None) -> dict[int, float]:
+        return {
+            int(item["timestamp"]): float(item["fundingRate"])
+            for item in batch
+            if item.get("timestamp") is not None and item.get("fundingRate") is not None
+            and math.isfinite(float(item["fundingRate"]))
+            and (end is None or int(item["timestamp"]) <= end)
+        }
+
     def sync_funding_history(
         self,
         symbol: str,
@@ -175,13 +211,7 @@ class BingXFeed:
             for _ in range(80):
                 for _ in range(3):
                     batch = self._fetch_funding_page(symbol, limit_per_call, end_cursor)
-                    page = {
-                        int(item["timestamp"]): float(item["fundingRate"])
-                        for item in batch
-                        if item.get("timestamp") is not None and item.get("fundingRate") is not None
-                        and math.isfinite(float(item["fundingRate"]))
-                        and (end_cursor is None or int(item["timestamp"]) <= end_cursor)
-                    }
+                    page = self._funding_page_rates(batch, end_cursor)
                     if page:
                         break
                 if not page:
@@ -204,6 +234,10 @@ class BingXFeed:
             (int(ts.timestamp() * 1000) for ts in existing["timestamp"]),
             existing["funding_rate"],
         )) if existing is not None and not existing.empty else {}
+        pages, added, repair_error = (0, 0, None)
+        if fetched and diagnostic["stop_reason"] == "reached_start":
+            pages, added, repair_error = self._repair_funding_grid(symbol, start_ms, fetched, records)
+        diagnostic.update(gap_repair_pages=pages, gap_repair_added=added, gap_repair_error=repair_error)
         records.update(fetched)
         if fetched:
             history = pd.DataFrame(sorted(records.items()), columns=["timestamp", "funding_rate"])

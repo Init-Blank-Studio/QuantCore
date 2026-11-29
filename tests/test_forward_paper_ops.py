@@ -205,3 +205,25 @@ def test_paper_commit_rolls_back_fill_when_snapshot_transaction_fails(tmp_path):
         assert db.count_fills() == 1
     finally:
         db.close()
+
+
+def test_funding_repairs_grid_holes_after_a_page_jumps_past_start(tmp_path, monkeypatch):
+    feed = BingXFeed(ParquetStore(tmp_path))
+    feed.exchange = Mock()
+    feed._markets_loaded = True
+    monkeypatch.setattr("quantcore.data.bingx_feed.time.sleep", lambda _: None)
+    start = int(pd.Timestamp("2025-06-01", tz="UTC").timestamp() * 1000)
+    step = 28_800_000
+
+    def row(ts):
+        return {"timestamp": ts, "fundingRate": 0.0001}
+
+    feed.exchange.fetch_funding_rate_history.side_effect = [
+        [row(start + 2 * step), row(start - step)],
+        [row(start + step), row(start)],
+    ]
+    result = feed.sync_funding_history("BTC/USDT:USDT", "2025-06-01")
+    assert result["stop_reason"] == "reached_start"
+    assert result["gap_repair_pages"] == 1
+    assert result["gap_repair_added"] == 2
+    assert result["rows"] == 3

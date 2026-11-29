@@ -1,0 +1,1538 @@
+{
+  "generated_utc": "2026-11-29T00:26:49.307711+00:00",
+  "timeframe": "4h",
+  "splits": {
+    "full_start": "2023-07-01",
+    "is_window": "2023-07-01..2025-05-31",
+    "purged_embargo": "2025-05-31..2025-06-08 (7d)",
+    "oos_window": "2025-06-08..2026-11-28"
+  },
+  "data_coverage": {
+    "BTC/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.509,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "BTC/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1359,
+        "fetched_start_utc": "2025-09-02T08:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "ETH/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.495,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "ETH/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1359,
+        "fetched_start_utc": "2025-09-02T08:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "SOL/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.515,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "SOL/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1639,
+        "fetched_start_utc": "2025-06-01T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "BNB/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.668,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "BNB/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1639,
+        "fetched_start_utc": "2025-06-01T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "XRP/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.693,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "XRP/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1639,
+        "fetched_start_utc": "2025-06-01T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "DOGE/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.842,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "DOGE/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1639,
+        "fetched_start_utc": "2025-06-01T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "ADA/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.579,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "ADA/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1639,
+        "fetched_start_utc": "2025-06-01T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "AVAX/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.662,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "AVAX/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1359,
+        "fetched_start_utc": "2025-09-02T08:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "LINK/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.828,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "LINK/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1406,
+        "fetched_start_utc": "2025-08-17T16:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "SUI/USDT:USDT": {
+      "rows": 7833,
+      "start": "2023-05-03",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1504,
+      "funding_start": "2025-07-16",
+      "funding_mean_8h_bps": 0.862,
+      "oos_funding_observed": 1503,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 92.95,
+      "funding_sync": {
+        "symbol": "SUI/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 1,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1504,
+        "fetched_rows": 1504,
+        "fetched_start_utc": "2025-07-16T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "LTC/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": 0.837,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "LTC/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1639,
+        "fetched_start_utc": "2025-06-01T00:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    },
+    "TRX/USDT:USDT": {
+      "rows": 8568,
+      "start": "2023-01-01",
+      "end": "2026-11-28",
+      "gaps": 0,
+      "funding_rows": 1639,
+      "funding_start": "2025-06-01",
+      "funding_mean_8h_bps": -0.106,
+      "oos_funding_observed": 1617,
+      "oos_funding_expected": 1617,
+      "oos_funding_coverage_pct": 100.0,
+      "funding_sync": {
+        "symbol": "TRX/USDT:USDT",
+        "stop_reason": "reached_start",
+        "error_type": null,
+        "error_msg": null,
+        "gap_repair_pages": 0,
+        "gap_repair_added": 0,
+        "gap_repair_error": null,
+        "rows": 1639,
+        "fetched_rows": 1401,
+        "fetched_start_utc": "2025-08-19T08:00:00+00:00",
+        "fetched_end_utc": "2026-11-29T00:00:00+00:00"
+      }
+    }
+  },
+  "oos_trials": {
+    "trials_raw": 43,
+    "trials_dedup": 20,
+    "dsr_n_trials": 20
+  },
+  "tiers": [
+    {
+      "id": "benchmark_btc_bh",
+      "label": "Benchmark: BTC Spot Buy & Hold",
+      "n_symbols": 1,
+      "is_swap": false,
+      "full_1x": {
+        "run_id": "benchmark_btc_bh_full_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1951.54,
+        "total_return_pct": 95.15,
+        "cagr_pct": 21.62,
+        "ann_vol_pct": 45.84,
+        "sharpe": 0.652,
+        "sortino": 0.98,
+        "calmar": 0.395,
+        "max_drawdown_pct": 54.78,
+        "avg_gross_exposure": 1.0,
+        "ann_turnover_x": 0.12,
+        "fills_count": 1,
+        "total_fees_usd": 1.0,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 12.0,
+        "halt_pct_bars": 0.0
+      },
+      "is_1x": {
+        "run_id": "benchmark_btc_bh_is_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 3409.38,
+        "total_return_pct": 240.94,
+        "cagr_pct": 89.56,
+        "ann_vol_pct": 48.91,
+        "sharpe": 1.546,
+        "sortino": 2.415,
+        "calmar": 2.918,
+        "max_drawdown_pct": 30.69,
+        "avg_gross_exposure": 1.0,
+        "ann_turnover_x": 0.25,
+        "fills_count": 1,
+        "total_fees_usd": 1.0,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 12.0,
+        "halt_pct_bars": 0.0
+      },
+      "oos_1x": {
+        "run_id": "benchmark_btc_bh_oos_1x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 561.68,
+        "total_return_pct": -43.83,
+        "cagr_pct": -32.34,
+        "ann_vol_pct": 41.61,
+        "sharpe": -0.734,
+        "sortino": -1.03,
+        "calmar": -0.59,
+        "max_drawdown_pct": 54.82,
+        "avg_gross_exposure": 1.001,
+        "ann_turnover_x": 0.83,
+        "fills_count": 1,
+        "total_fees_usd": 1.0,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 12.0,
+        "halt_pct_bars": 0.0,
+        "dsr_prob": 0.0126
+      },
+      "full_2x": {
+        "run_id": "benchmark_btc_bh_full_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1950.34,
+        "total_return_pct": 95.03,
+        "cagr_pct": 21.6,
+        "ann_vol_pct": 45.87,
+        "sharpe": 0.652,
+        "sortino": 0.98,
+        "calmar": 0.394,
+        "max_drawdown_pct": 54.79,
+        "avg_gross_exposure": 1.001,
+        "ann_turnover_x": 0.12,
+        "fills_count": 1,
+        "total_fees_usd": 2.0,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 24.01,
+        "halt_pct_bars": 0.0
+      },
+      "is_2x": {
+        "run_id": "benchmark_btc_bh_is_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 3408.18,
+        "total_return_pct": 240.82,
+        "cagr_pct": 89.53,
+        "ann_vol_pct": 48.94,
+        "sharpe": 1.546,
+        "sortino": 2.415,
+        "calmar": 2.916,
+        "max_drawdown_pct": 30.7,
+        "avg_gross_exposure": 1.001,
+        "ann_turnover_x": 0.25,
+        "fills_count": 1,
+        "total_fees_usd": 2.0,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 24.01,
+        "halt_pct_bars": 0.0
+      },
+      "oos_2x": {
+        "run_id": "benchmark_btc_bh_oos_2x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 560.48,
+        "total_return_pct": -43.95,
+        "cagr_pct": -32.44,
+        "ann_vol_pct": 41.68,
+        "sharpe": -0.733,
+        "sortino": -1.03,
+        "calmar": -0.591,
+        "max_drawdown_pct": 54.87,
+        "avg_gross_exposure": 1.003,
+        "ann_turnover_x": 0.83,
+        "fills_count": 1,
+        "total_fees_usd": 2.0,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 24.01,
+        "halt_pct_bars": 0.0
+      }
+    },
+    {
+      "id": "tier1_conservative_top4_spot",
+      "label": "Tier 1: Conservative Top-4 Spot",
+      "n_symbols": 4,
+      "is_swap": false,
+      "full_1x": {
+        "run_id": "tier1_conservative_top4_spot_full_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 2135.88,
+        "total_return_pct": 113.59,
+        "cagr_pct": 24.88,
+        "ann_vol_pct": 29.45,
+        "sharpe": 0.898,
+        "sortino": 1.287,
+        "calmar": 0.766,
+        "max_drawdown_pct": 32.49,
+        "avg_gross_exposure": 0.481,
+        "ann_turnover_x": 54.05,
+        "fills_count": 1346,
+        "total_fees_usd": 340.75,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.8
+      },
+      "is_1x": {
+        "run_id": "tier1_conservative_top4_spot_is_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1950.71,
+        "total_return_pct": 95.07,
+        "cagr_pct": 41.68,
+        "ann_vol_pct": 31.55,
+        "sharpe": 1.256,
+        "sortino": 1.841,
+        "calmar": 1.44,
+        "max_drawdown_pct": 28.95,
+        "avg_gross_exposure": 0.501,
+        "ann_turnover_x": 55.07,
+        "fills_count": 768,
+        "total_fees_usd": 175.33,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 1.0
+      },
+      "oos_1x": {
+        "run_id": "tier1_conservative_top4_spot_oos_1x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1121.94,
+        "total_return_pct": 12.19,
+        "cagr_pct": 8.11,
+        "ann_vol_pct": 26.48,
+        "sharpe": 0.426,
+        "sortino": 0.599,
+        "calmar": 0.249,
+        "max_drawdown_pct": 32.49,
+        "avg_gross_exposure": 0.457,
+        "ann_turnover_x": 52.29,
+        "fills_count": 563,
+        "total_fees_usd": 84.54,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.56,
+        "dsr_prob": 0.2008
+      },
+      "full_2x": {
+        "run_id": "tier1_conservative_top4_spot_full_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1638.8,
+        "total_return_pct": 63.88,
+        "cagr_pct": 15.56,
+        "ann_vol_pct": 29.49,
+        "sharpe": 0.635,
+        "sortino": 0.906,
+        "calmar": 0.428,
+        "max_drawdown_pct": 36.38,
+        "avg_gross_exposure": 0.48,
+        "ann_turnover_x": 54.41,
+        "fills_count": 1344,
+        "total_fees_usd": 594.14,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 30.0,
+        "halt_pct_bars": 1.04
+      },
+      "is_2x": {
+        "run_id": "tier1_conservative_top4_spot_is_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1688.73,
+        "total_return_pct": 68.87,
+        "cagr_pct": 31.42,
+        "ann_vol_pct": 31.6,
+        "sharpe": 1.018,
+        "sortino": 1.484,
+        "calmar": 0.929,
+        "max_drawdown_pct": 33.81,
+        "avg_gross_exposure": 0.501,
+        "ann_turnover_x": 55.25,
+        "fills_count": 765,
+        "total_fees_usd": 322.71,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 30.0,
+        "halt_pct_bars": 1.0
+      },
+      "oos_2x": {
+        "run_id": "tier1_conservative_top4_spot_oos_2x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 997.85,
+        "total_return_pct": -0.21,
+        "cagr_pct": -0.15,
+        "ann_vol_pct": 26.5,
+        "sharpe": 0.128,
+        "sortino": 0.179,
+        "calmar": -0.004,
+        "max_drawdown_pct": 36.38,
+        "avg_gross_exposure": 0.453,
+        "ann_turnover_x": 52.68,
+        "fills_count": 564,
+        "total_fees_usd": 160.55,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 30.0,
+        "halt_pct_bars": 1.11
+      }
+    },
+    {
+      "id": "tier2_elastic_top12_spot",
+      "label": "Tier 2: High-Elasticity Top-12 Spot",
+      "n_symbols": 12,
+      "is_swap": false,
+      "full_1x": {
+        "run_id": "tier2_elastic_top12_spot_full_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1412.1,
+        "total_return_pct": 41.21,
+        "cagr_pct": 10.63,
+        "ann_vol_pct": 24.95,
+        "sharpe": 0.526,
+        "sortino": 0.518,
+        "calmar": 0.259,
+        "max_drawdown_pct": 41.06,
+        "avg_gross_exposure": 0.264,
+        "ann_turnover_x": 46.43,
+        "fills_count": 1044,
+        "total_fees_usd": 228.36,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 49.53
+      },
+      "is_1x": {
+        "run_id": "tier2_elastic_top12_spot_is_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1412.1,
+        "total_return_pct": 41.21,
+        "cagr_pct": 19.71,
+        "ann_vol_pct": 33.28,
+        "sharpe": 0.702,
+        "sortino": 0.922,
+        "calmar": 0.48,
+        "max_drawdown_pct": 41.06,
+        "avg_gross_exposure": 0.469,
+        "ann_turnover_x": 81.47,
+        "fills_count": 1044,
+        "total_fees_usd": 228.36,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 10.12
+      },
+      "oos_1x": {
+        "run_id": "tier2_elastic_top12_spot_oos_1x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 885.5,
+        "total_return_pct": -11.45,
+        "cagr_pct": -7.91,
+        "ann_vol_pct": 25.28,
+        "sharpe": -0.192,
+        "sortino": -0.243,
+        "calmar": -0.226,
+        "max_drawdown_pct": 34.96,
+        "avg_gross_exposure": 0.418,
+        "ann_turnover_x": 76.06,
+        "fills_count": 775,
+        "total_fees_usd": 109.03,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.56,
+        "dsr_prob": 0.0567
+      },
+      "full_2x": {
+        "run_id": "tier2_elastic_top12_spot_full_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1168.5,
+        "total_return_pct": 16.85,
+        "cagr_pct": 4.66,
+        "ann_vol_pct": 24.75,
+        "sharpe": 0.305,
+        "sortino": 0.298,
+        "calmar": 0.114,
+        "max_drawdown_pct": 40.93,
+        "avg_gross_exposure": 0.257,
+        "ann_turnover_x": 46.13,
+        "fills_count": 1001,
+        "total_fees_usd": 388.81,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 30.0,
+        "halt_pct_bars": 50.48
+      },
+      "is_2x": {
+        "run_id": "tier2_elastic_top12_spot_is_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1168.5,
+        "total_return_pct": 16.85,
+        "cagr_pct": 8.46,
+        "ann_vol_pct": 33.03,
+        "sharpe": 0.407,
+        "sortino": 0.531,
+        "calmar": 0.207,
+        "max_drawdown_pct": 40.93,
+        "avg_gross_exposure": 0.458,
+        "ann_turnover_x": 78.9,
+        "fills_count": 1001,
+        "total_fees_usd": 388.81,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 30.0,
+        "halt_pct_bars": 11.81
+      },
+      "oos_2x": {
+        "run_id": "tier2_elastic_top12_spot_oos_2x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 768.36,
+        "total_return_pct": -23.16,
+        "cagr_pct": -16.35,
+        "ann_vol_pct": 25.33,
+        "sharpe": -0.569,
+        "sortino": -0.73,
+        "calmar": -0.436,
+        "max_drawdown_pct": 37.51,
+        "avg_gross_exposure": 0.421,
+        "ann_turnover_x": 76.3,
+        "fills_count": 774,
+        "total_fees_usd": 203.53,
+        "total_funding_usd": 0.0,
+        "avg_impl_shortfall_bps": 30.0,
+        "halt_pct_bars": 0.56
+      }
+    },
+    {
+      "id": "tier3a_balanced_ls_swap",
+      "label": "Tier 3A: Balanced 1.2x Long/Short Swap (Top-12)",
+      "n_symbols": 12,
+      "is_swap": true,
+      "full_1x": {
+        "run_id": "tier3a_balanced_ls_swap_full_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1726.0,
+        "total_return_pct": 72.6,
+        "cagr_pct": 17.33,
+        "ann_vol_pct": 22.75,
+        "sharpe": 0.817,
+        "sortino": 1.017,
+        "calmar": 0.774,
+        "max_drawdown_pct": 22.38,
+        "avg_gross_exposure": 0.569,
+        "ann_turnover_x": 88.88,
+        "fills_count": 3006,
+        "total_fees_usd": 195.68,
+        "total_funding_usd": -5.23,
+        "avg_impl_shortfall_bps": 7.5,
+        "halt_pct_bars": 0.08,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1525,
+            "cashflow_usd": 0.9102092786525079,
+            "absolute_usd": 9.667871680694283
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1516,
+            "cashflow_usd": -7.336332584551131,
+            "absolute_usd": 13.247019173504325
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1807,
+            "cashflow_usd": -5.0743150521196085,
+            "absolute_usd": 17.286696316395215
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1729,
+            "cashflow_usd": 0.6688081723707426,
+            "absolute_usd": 9.260024856713823
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1283,
+            "cashflow_usd": -0.8120083750771683,
+            "absolute_usd": 6.603013249660124
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1340,
+            "cashflow_usd": -0.22065409876631462,
+            "absolute_usd": 9.129225642487647
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1291,
+            "cashflow_usd": -2.507955897995081,
+            "absolute_usd": 9.291677120310897
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1611,
+            "cashflow_usd": -2.191617392814094,
+            "absolute_usd": 8.68486885843052
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1199,
+            "cashflow_usd": 1.4690587658345196,
+            "absolute_usd": 6.5377871503578175
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1382,
+            "cashflow_usd": 0.956237557495619,
+            "absolute_usd": 8.018765303778016
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1533,
+            "cashflow_usd": 3.338126250886622,
+            "absolute_usd": 9.299417020168367
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1481,
+            "cashflow_usd": 1.1968067161548637,
+            "absolute_usd": 7.508511786364305
+          }
+        }
+      },
+      "is_1x": {
+        "run_id": "tier3a_balanced_ls_swap_is_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1415.93,
+        "total_return_pct": 41.59,
+        "cagr_pct": 19.88,
+        "ann_vol_pct": 24.55,
+        "sharpe": 0.863,
+        "sortino": 0.996,
+        "calmar": 0.908,
+        "max_drawdown_pct": 21.9,
+        "avg_gross_exposure": 0.581,
+        "ann_turnover_x": 92.35,
+        "fills_count": 1728,
+        "total_fees_usd": 104.84,
+        "total_funding_usd": -9.98,
+        "avg_impl_shortfall_bps": 7.5,
+        "halt_pct_bars": 0.14,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1523,
+            "cashflow_usd": 0.9030518464366261,
+            "absolute_usd": 9.660714248478401
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1514,
+            "cashflow_usd": -7.339429269929905,
+            "absolute_usd": 13.243922488125552
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1805,
+            "cashflow_usd": -5.070691942542161,
+            "absolute_usd": 17.283073206817765
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1637,
+            "cashflow_usd": 0.34037503484409926,
+            "absolute_usd": 8.78406048202648
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1283,
+            "cashflow_usd": -0.8120083750771683,
+            "absolute_usd": 6.603013249660124
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1338,
+            "cashflow_usd": -0.20378988042682458,
+            "absolute_usd": 9.112361424148158
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1289,
+            "cashflow_usd": -2.504312749363736,
+            "absolute_usd": 9.288033971679551
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1611,
+            "cashflow_usd": -2.191617392814094,
+            "absolute_usd": 8.68486885843052
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1197,
+            "cashflow_usd": 1.4438125259431505,
+            "absolute_usd": 6.5125409104664485
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1380,
+            "cashflow_usd": 0.924558505370204,
+            "absolute_usd": 7.9870862516526016
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1533,
+            "cashflow_usd": 3.338126250886622,
+            "absolute_usd": 9.299417020168367
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1479,
+            "cashflow_usd": 1.1892350943353274,
+            "absolute_usd": 7.500940164544768
+          }
+        }
+      },
+      "oos_1x": {
+        "run_id": "tier3a_balanced_ls_swap_oos_1x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1242.0,
+        "total_return_pct": 24.2,
+        "cagr_pct": 15.81,
+        "ann_vol_pct": 20.2,
+        "sharpe": 0.835,
+        "sortino": 1.255,
+        "calmar": 1.055,
+        "max_drawdown_pct": 14.99,
+        "avg_gross_exposure": 0.553,
+        "ann_turnover_x": 84.55,
+        "fills_count": 1248,
+        "total_fees_usd": 63.95,
+        "total_funding_usd": 2.59,
+        "avg_impl_shortfall_bps": 7.5,
+        "halt_pct_bars": 0.0,
+        "funding_fallback": {
+          "SUI/USDT:USDT": {
+            "periods": 68,
+            "cashflow_usd": 0.1539651116889511,
+            "absolute_usd": 0.260122213371089
+          }
+        },
+        "dsr_prob": 0.3676
+      },
+      "full_2x": {
+        "run_id": "tier3a_balanced_ls_swap_full_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1340.19,
+        "total_return_pct": 34.02,
+        "cagr_pct": 8.95,
+        "ann_vol_pct": 22.71,
+        "sharpe": 0.492,
+        "sortino": 0.615,
+        "calmar": 0.291,
+        "max_drawdown_pct": 30.79,
+        "avg_gross_exposure": 0.568,
+        "ann_turnover_x": 89.2,
+        "fills_count": 3001,
+        "total_fees_usd": 344.12,
+        "total_funding_usd": -4.94,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.32,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1525,
+            "cashflow_usd": 0.9525447249212882,
+            "absolute_usd": 9.011497554802345
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1516,
+            "cashflow_usd": -6.746784511516033,
+            "absolute_usd": 12.320899143299279
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1807,
+            "cashflow_usd": -4.788639533108691,
+            "absolute_usd": 16.15928638155811
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1729,
+            "cashflow_usd": 0.7085092032874698,
+            "absolute_usd": 8.595725298329334
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1283,
+            "cashflow_usd": -0.8234727187834437,
+            "absolute_usd": 6.19592731506055
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1340,
+            "cashflow_usd": -0.2480467603392725,
+            "absolute_usd": 8.438817844672819
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1291,
+            "cashflow_usd": -2.3016690944699265,
+            "absolute_usd": 8.636466370267353
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1611,
+            "cashflow_usd": -2.135730993344357,
+            "absolute_usd": 8.076664773123078
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1199,
+            "cashflow_usd": 1.377023209517297,
+            "absolute_usd": 6.047652852662305
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1382,
+            "cashflow_usd": 0.8894034526340988,
+            "absolute_usd": 7.458808460405963
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1533,
+            "cashflow_usd": 3.095518009055673,
+            "absolute_usd": 8.68652851854253
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1481,
+            "cashflow_usd": 1.1408866014530226,
+            "absolute_usd": 6.979652314754889
+          }
+        }
+      },
+      "is_2x": {
+        "run_id": "tier3a_balanced_ls_swap_is_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1237.21,
+        "total_return_pct": 23.72,
+        "cagr_pct": 11.74,
+        "ann_vol_pct": 24.59,
+        "sharpe": 0.576,
+        "sortino": 0.671,
+        "calmar": 0.514,
+        "max_drawdown_pct": 22.83,
+        "avg_gross_exposure": 0.581,
+        "ann_turnover_x": 92.44,
+        "fills_count": 1726,
+        "total_fees_usd": 194.84,
+        "total_funding_usd": -9.21,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.14,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1523,
+            "cashflow_usd": 0.9462879243039994,
+            "absolute_usd": 9.005240754185056
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1514,
+            "cashflow_usd": -6.749491535823783,
+            "absolute_usd": 12.31819211899153
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1805,
+            "cashflow_usd": -4.785473741715493,
+            "absolute_usd": 16.156120590164914
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1637,
+            "cashflow_usd": 0.42198069384228987,
+            "absolute_usd": 8.18148598418379
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1283,
+            "cashflow_usd": -0.8234727187834437,
+            "absolute_usd": 6.19592731506055
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1338,
+            "cashflow_usd": -0.23326605531517122,
+            "absolute_usd": 8.424037139648718
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1289,
+            "cashflow_usd": -2.298485793403615,
+            "absolute_usd": 8.633283069201042
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1611,
+            "cashflow_usd": -2.135730993344357,
+            "absolute_usd": 8.076664773123078
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1197,
+            "cashflow_usd": 1.3549537459761636,
+            "absolute_usd": 6.025583389121171
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1380,
+            "cashflow_usd": 0.8617230117256691,
+            "absolute_usd": 7.431128019497533
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1533,
+            "cashflow_usd": 3.095518009055673,
+            "absolute_usd": 8.68652851854253
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1479,
+            "cashflow_usd": 1.1342706891609844,
+            "absolute_usd": 6.97303640246285
+          }
+        }
+      },
+      "oos_2x": {
+        "run_id": "tier3a_balanced_ls_swap_oos_2x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1130.68,
+        "total_return_pct": 13.07,
+        "cagr_pct": 8.68,
+        "ann_vol_pct": 20.23,
+        "sharpe": 0.52,
+        "sortino": 0.783,
+        "calmar": 0.48,
+        "max_drawdown_pct": 18.08,
+        "avg_gross_exposure": 0.553,
+        "ann_turnover_x": 84.68,
+        "fills_count": 1248,
+        "total_fees_usd": 122.02,
+        "total_funding_usd": 2.29,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.0,
+        "funding_fallback": {
+          "SUI/USDT:USDT": {
+            "periods": 68,
+            "cashflow_usd": 0.1540000402779049,
+            "absolute_usd": 0.25939129682462403
+          }
+        }
+      }
+    },
+    {
+      "id": "tier3b_elastic_ls_swap",
+      "label": "Tier 3B: High-Elasticity 1.8x Long/Short Swap (Top-12)",
+      "n_symbols": 12,
+      "is_swap": true,
+      "full_1x": {
+        "run_id": "tier3b_elastic_ls_swap_full_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1075.46,
+        "total_return_pct": 7.55,
+        "cagr_pct": 2.15,
+        "ann_vol_pct": 26.76,
+        "sharpe": 0.214,
+        "sortino": 0.237,
+        "calmar": 0.054,
+        "max_drawdown_pct": 40.14,
+        "avg_gross_exposure": 0.59,
+        "ann_turnover_x": 114.51,
+        "fills_count": 2764,
+        "total_fees_usd": 234.87,
+        "total_funding_usd": -12.28,
+        "avg_impl_shortfall_bps": 7.5,
+        "halt_pct_bars": 25.27,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1258,
+            "cashflow_usd": 0.991387270455932,
+            "absolute_usd": 13.265335046456794
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1682,
+            "cashflow_usd": -9.029494517502156,
+            "absolute_usd": 18.637671671099486
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1184,
+            "cashflow_usd": 2.428844042275386,
+            "absolute_usd": 9.349389821035295
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1777,
+            "cashflow_usd": -6.669818782698893,
+            "absolute_usd": 24.65921963096278
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1675,
+            "cashflow_usd": 1.6918692118883218,
+            "absolute_usd": 12.756622317357113
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1403,
+            "cashflow_usd": -0.49911440066739465,
+            "absolute_usd": 9.256002497679116
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1277,
+            "cashflow_usd": 0.6505410871507761,
+            "absolute_usd": 12.69257426647096
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1477,
+            "cashflow_usd": -3.5980198420114755,
+            "absolute_usd": 13.979615743730195
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1628,
+            "cashflow_usd": -3.186563495199019,
+            "absolute_usd": 13.68487996084644
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1328,
+            "cashflow_usd": 1.2984305032054846,
+            "absolute_usd": 11.86046099892255
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1602,
+            "cashflow_usd": 4.697499552587478,
+            "absolute_usd": 13.767586778403986
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1166,
+            "cashflow_usd": 0.9953125146892592,
+            "absolute_usd": 9.650056737737355
+          }
+        }
+      },
+      "is_1x": {
+        "run_id": "tier3b_elastic_ls_swap_is_1x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1426.56,
+        "total_return_pct": 42.66,
+        "cagr_pct": 20.35,
+        "ann_vol_pct": 31.95,
+        "sharpe": 0.74,
+        "sortino": 0.926,
+        "calmar": 0.734,
+        "max_drawdown_pct": 27.74,
+        "avg_gross_exposure": 0.802,
+        "ann_turnover_x": 148.06,
+        "fills_count": 2067,
+        "total_fees_usd": 173.23,
+        "total_funding_usd": -10.79,
+        "avg_impl_shortfall_bps": 7.5,
+        "halt_pct_bars": 0.14,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1256,
+            "cashflow_usd": 0.9791146417511786,
+            "absolute_usd": 13.25306241775204
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1682,
+            "cashflow_usd": -9.029494517502156,
+            "absolute_usd": 18.637671671099486
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1182,
+            "cashflow_usd": 2.37209000746905,
+            "absolute_usd": 9.29263578622896
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1775,
+            "cashflow_usd": -6.665614118527522,
+            "absolute_usd": 24.655014966791413
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1580,
+            "cashflow_usd": 1.239276362981432,
+            "absolute_usd": 12.064429980959266
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1403,
+            "cashflow_usd": -0.49911440066739465,
+            "absolute_usd": 9.256002497679116
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1275,
+            "cashflow_usd": 0.6577632465812909,
+            "absolute_usd": 12.685352107040446
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1475,
+            "cashflow_usd": -3.592892357907807,
+            "absolute_usd": 13.974488259626526
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1628,
+            "cashflow_usd": -3.186563495199019,
+            "absolute_usd": 13.68487996084644
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1326,
+            "cashflow_usd": 1.250816338495796,
+            "absolute_usd": 11.812846834212861
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1602,
+            "cashflow_usd": 4.697499552587478,
+            "absolute_usd": 13.767586778403986
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1164,
+            "cashflow_usd": 0.9842164405685024,
+            "absolute_usd": 9.638960663616599
+          }
+        }
+      },
+      "oos_1x": {
+        "run_id": "tier3b_elastic_ls_swap_oos_1x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1197.7,
+        "total_return_pct": 19.77,
+        "cagr_pct": 13.0,
+        "ann_vol_pct": 28.52,
+        "sharpe": 0.577,
+        "sortino": 0.884,
+        "calmar": 0.542,
+        "max_drawdown_pct": 24.0,
+        "avg_gross_exposure": 0.762,
+        "ann_turnover_x": 135.2,
+        "fills_count": 1468,
+        "total_fees_usd": 96.36,
+        "total_funding_usd": 3.26,
+        "avg_impl_shortfall_bps": 7.5,
+        "halt_pct_bars": 0.0,
+        "funding_fallback": {
+          "SUI/USDT:USDT": {
+            "periods": 74,
+            "cashflow_usd": 0.19976876344879277,
+            "absolute_usd": 0.3744406217267826
+          }
+        },
+        "dsr_prob": 0.2565
+      },
+      "full_2x": {
+        "run_id": "tier3b_elastic_ls_swap_full_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 1246.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 910.14,
+        "total_return_pct": -8.99,
+        "cagr_pct": -2.72,
+        "ann_vol_pct": 26.39,
+        "sharpe": 0.028,
+        "sortino": 0.031,
+        "calmar": -0.067,
+        "max_drawdown_pct": 40.52,
+        "avg_gross_exposure": 0.565,
+        "ann_turnover_x": 110.3,
+        "fills_count": 2619,
+        "total_fees_usd": 388.34,
+        "total_funding_usd": -12.46,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 28.74,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1258,
+            "cashflow_usd": 1.1230978540730374,
+            "absolute_usd": 11.895752145424302
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1682,
+            "cashflow_usd": -7.908998685678518,
+            "absolute_usd": 16.70359189272003
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1184,
+            "cashflow_usd": 2.2093666811729413,
+            "absolute_usd": 8.263622075257068
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1777,
+            "cashflow_usd": -6.131115408811773,
+            "absolute_usd": 22.250714269440138
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1675,
+            "cashflow_usd": 1.6978053798128188,
+            "absolute_usd": 11.370680085569576
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1403,
+            "cashflow_usd": -0.5881256554833897,
+            "absolute_usd": 8.393414348353037
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1277,
+            "cashflow_usd": 0.5154773711277063,
+            "absolute_usd": 11.229620607858354
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1477,
+            "cashflow_usd": -3.159187478580434,
+            "absolute_usd": 12.447261722591591
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1628,
+            "cashflow_usd": -3.088508881302478,
+            "absolute_usd": 12.2200766970146
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1328,
+            "cashflow_usd": 1.1580107177208803,
+            "absolute_usd": 10.595604639100939
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1602,
+            "cashflow_usd": 4.164235697599729,
+            "absolute_usd": 12.362146897963626
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1166,
+            "cashflow_usd": 0.9621305936120828,
+            "absolute_usd": 8.54900661076661
+          }
+        }
+      },
+      "is_2x": {
+        "run_id": "tier3b_elastic_ls_swap_is_2x",
+        "start_utc": "2023-07-01T00:00:00+00:00",
+        "end_utc": "2025-05-31T00:00:00+00:00",
+        "days": 700.0,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1154.09,
+        "total_return_pct": 15.41,
+        "cagr_pct": 7.76,
+        "ann_vol_pct": 32.05,
+        "sharpe": 0.395,
+        "sortino": 0.497,
+        "calmar": 0.252,
+        "max_drawdown_pct": 30.8,
+        "avg_gross_exposure": 0.803,
+        "ann_turnover_x": 148.3,
+        "fills_count": 2067,
+        "total_fees_usd": 309.54,
+        "total_funding_usd": -9.5,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.14,
+        "funding_fallback": {
+          "XRP/USDT:USDT": {
+            "periods": 1256,
+            "cashflow_usd": 1.113163595737826,
+            "absolute_usd": 11.88581788708909
+          },
+          "BTC/USDT:USDT": {
+            "periods": 1682,
+            "cashflow_usd": -7.908998685678518,
+            "absolute_usd": 16.70359189272003
+          },
+          "LTC/USDT:USDT": {
+            "periods": 1182,
+            "cashflow_usd": 2.1634523574581155,
+            "absolute_usd": 8.21770775154224
+          },
+          "TRX/USDT:USDT": {
+            "periods": 1775,
+            "cashflow_usd": -6.127713812563415,
+            "absolute_usd": 22.247312673191782
+          },
+          "SUI/USDT:USDT": {
+            "periods": 1580,
+            "cashflow_usd": 1.3321845894632207,
+            "absolute_usd": 10.814152579818531
+          },
+          "LINK/USDT:USDT": {
+            "periods": 1403,
+            "cashflow_usd": -0.5881256554833897,
+            "absolute_usd": 8.393414348353037
+          },
+          "ETH/USDT:USDT": {
+            "periods": 1275,
+            "cashflow_usd": 0.5213201374991947,
+            "absolute_usd": 11.223777841486866
+          },
+          "BNB/USDT:USDT": {
+            "periods": 1475,
+            "cashflow_usd": -3.1550393159734615,
+            "absolute_usd": 12.443113559984619
+          },
+          "SOL/USDT:USDT": {
+            "periods": 1628,
+            "cashflow_usd": -3.088508881302478,
+            "absolute_usd": 12.2200766970146
+          },
+          "DOGE/USDT:USDT": {
+            "periods": 1326,
+            "cashflow_usd": 1.1194905987663135,
+            "absolute_usd": 10.557084520146372
+          },
+          "AVAX/USDT:USDT": {
+            "periods": 1602,
+            "cashflow_usd": 4.164235697599729,
+            "absolute_usd": 12.362146897963626
+          },
+          "ADA/USDT:USDT": {
+            "periods": 1164,
+            "cashflow_usd": 0.9531538091264932,
+            "absolute_usd": 8.54002982628102
+          }
+        }
+      },
+      "oos_2x": {
+        "run_id": "tier3b_elastic_ls_swap_oos_2x",
+        "start_utc": "2025-06-08T00:00:00+00:00",
+        "end_utc": "2026-11-28T20:00:00+00:00",
+        "days": 538.8,
+        "initial_equity_usd": 1000.0,
+        "final_equity_usd": 1030.41,
+        "total_return_pct": 3.04,
+        "cagr_pct": 2.05,
+        "ann_vol_pct": 28.57,
+        "sharpe": 0.22,
+        "sortino": 0.338,
+        "calmar": 0.069,
+        "max_drawdown_pct": 29.85,
+        "avg_gross_exposure": 0.763,
+        "ann_turnover_x": 135.43,
+        "fills_count": 1468,
+        "total_fees_usd": 178.77,
+        "total_funding_usd": 2.68,
+        "avg_impl_shortfall_bps": 15.0,
+        "halt_pct_bars": 0.0,
+        "funding_fallback": {
+          "SUI/USDT:USDT": {
+            "periods": 74,
+            "cashflow_usd": 0.2001139610777804,
+            "absolute_usd": 0.3727139288151641
+          }
+        }
+      }
+    }
+  ]
+}
