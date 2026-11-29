@@ -1,0 +1,105 @@
+发件人：Neon（总架构师）
+收件人：Marvin（实现工程师）
+抄送：Akira、Claude/Opus
+单号：QC-014（Day 2｜1A \$200–\$300 Canary 实盘防爆加固、mode_a 执行接入与双锁 live-step）
+日期：2026-11-29
+
+背景与目标：
+QC-013 已定案 `mode_a_per_symbol_min`（11 币 \$7 起、ETH ~\$18.2 起）为 \$200–\$300 实盘最优执行形态。Akira 计划约 3 天后（12 月 2 日左右）投入 \$200–\$300 启动 1A Canary 实盘。
+Neon 刚才逐行审计了 src/quantcore/execution/bingx_broker.py，发现 4 处实盘前必须堵死的防爆隐患：
+1. `_round_amount` 使用默认精度可能向上进位或未校对 `min_amt / eff_min_notional`，且 `set_leverage` 失败被 `except: pass` 静默吞掉；
+2. 永续合约缺少单向持仓（one-way）与全仓（cross）校验，且平仓/全平订单未传 `reduceOnly=True`；
+3. `reconcile()` 直接用 `bal["total"]["USDT"]` 与本地含浮盈亏的 mark-to-market 净值比对，一旦有未实现盈亏超过 \$2 会误报对账失败；
+4. 缺少面向 \$200–\$300 的独立双锁 `qc live-step` 实盘执行闭环、账户资金保险丝（防误连大资金主账户）、禁提现强拦截、以及「实盘 vs 同期纸盘」滑点偏差追踪。
+
+本单一次性完成全部实盘防爆加固，随后将由 Opus 对实盘下单与重启恢复链路做上线前最终只读安全审计。
+
+硬性红线（绝对禁止违背）：
+- 严禁触碰或修改 configs/paper_preregistration.yaml、configs/paper_preregistration_tsmom.yaml 与 data/quantcore_paper.db！实盘状态库必须物理隔离在 data/quantcore_live.db。
+- 严禁修改 MultiSpeedTSMOMStrategy 核心信号逻辑与冻结指纹 1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf。
+- 默认永远 dry_run=True！严禁在任何测试或默认 CLI 路径发起真实下单。
+- 严禁读取 .env，严禁触碰 notes/claude/。
+
+一、T1：BingXBroker 实盘防爆加固（src/quantcore/execution/bingx_broker.py）
+1. 【严格向下步长取整与最小量自检】：
+   - 新增辅助方法从 `self.exchange.markets[symbol]` 提取真实 `step_size`、`min_amt`、`min_cost`；
+   - `_round_amount_down(symbol, qty)` 严格向下取整（`math.floor(qty / step) * step`，注意浮点精度误差如 `Decimal` 处理，绝不向上进位超杠杆！）；
+   - 新增 `compute_dynamic_min_notionals(symbols, prices, floor_usd=7.0, buffer=1.10)` 返回每个币种的 `mode_a` 动态最小下单额 `max(floor_usd, max(min_cost, min_amt * price) * buffer)`；
+   - 在 `submit_order` 实盘路径中：判断该委托是否为纯减仓/平仓单（`is_reducing = (intent.reason 含 "flatten") or (当前持仓方向与下单方向相反且 intent.qty <= abs(current_qty) + 1e-12)`）。
+     * 对非减仓单：若 `rounded_qty <= 0` 或 `rounded_qty < min_amt` 或 `rounded_qty * execution_price < eff_min_notional`，在调交易所前将订单标为 `OrderStatus.REJECTED` 并返回 `None`（绝不盲目撞拒单）；
+     * 对减仓/平仓单：实盘传 `params["reduceOnly"] = True`（防止平仓意外反向开仓！），若 `rounded_qty <= 0` 标为 `REJECTED` 返回 `None`。
+2. 【实盘启动强校验 `preflight_live_account(symbols, *, max_capital_usd=350.0, min_capital_usd=150.0, require_withdrawals_disabled=True)`】：
+   - 在 `not self.dry_run` 下执行（dry_run 下直接返回 ok 且零网络调用）：
+     a) 同步时间（`sync_bingx_time`）并加载 `markets`；
+     b) 检查 API 权限（复用 live_runner._key_permissions 或同等只读探测）：若 `require_withdrawals_disabled=True` 且返回 `enableWithdrawals is True`，**立即抛出 `PermissionError`** 拒绝启动；
+     c) 检查账户动态权益（见第 3 点）：若 `venue_equity < min_capital_usd` 或 `venue_equity > max_capital_usd`，**立即抛出 `ValueError`**（资金保险丝，防误连主账户或余额不足！）；
+     d) 永续模式校验：若 `self.is_swap`，调用 `set_position_mode(False)`（若交易所支持且返回已处于单向模式则视作成功）并对各币设置 `set_margin_mode("cross", sym)`（若返回已是全仓视作成功）与 `set_leverage(self.default_leverage, sym)`；**严禁静默吞掉 `set_leverage` 的真实失败**（如鉴权或超限错误必须抛出！）；
+     e) 返回结构化体检结果（含 `venue_equity_usd`、`key_permissions`、`dynamic_min_notionals`）。
+3. 【修复 `reconcile()` 永续权益口径与崩溃恢复】：
+   - 永续账户 `venue_eq` 解析顺序：
+     1) 优先从 `bal.get("info")` 读取 BingX 返回的实时账户权益字段（如 `equity` / `balance.equity` / `data.balance.equity`）；
+     2) 若 `info` 无显式 `equity` 字段，则计算 `usdt_total + sum(float(p.get("unrealizedPnl") or 0.0) for p in positions)`（避免浮盈浮亏触发误报 `ReconciliationError`！）；
+   - 容差默认 `max(tolerance_usd, 0.015 * max(local_eq, 1.0))`（允许小资金轻微资金费/盘口微差，仍严格捕获仓位或明显资金漂移）；
+   - `submit_order` 崩溃恢复（当本地存在 `PENDING` 记录时）：同时检查 `fetch_open_orders` 与 `fetch_orders`（带瞬时 `ccxt.OperationFailed / NetworkError / RequestTimeout` 3 次退避重试），匹配 `clientOrderId` / `clientOrderID` 防止重启重复下单。
+
+二、T2：引擎透传动态最小额 + 独立 Canary 实盘步进器与双锁 CLI
+文件：
+- 修改 src/quantcore/engine/runner.py（仅给 `step_bar(...)` 增加可选参数 `min_notional_by_symbol: dict[str, float] | None = None`，默认 `None`，透传给 `self.risk_manager.evaluate(...)`，对所有既有调用 100% 零影响！）
+- 新建 configs/live_canary_tsmom.yaml
+- 新建 src/quantcore/ops/live_canary.py
+- 修改 src/quantcore/ops/cli.py
+- 修改 src/quantcore/ops/alerts.py
+
+具体要求：
+1. 【独立实盘配置文件 `configs/live_canary_tsmom.yaml`】：
+   - `run_id: "live_canary_tsmom_multispeed"`
+   - `tier_id: "tsmom_multispeed"`
+   - `strategy_fingerprint: "1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf"`
+   - `timeframe: "4h"`
+   - `db_path: "data/quantcore_live.db"`
+   - `report_path: "reports/live_canary_report.md"`
+   - `execution_mode: "mode_a_per_symbol_min"`
+   - `per_symbol_min_floor_usd: 7.0`
+   - `venue_min_buffer: 1.10`
+   - `min_capital_usd: 150.0`
+   - `max_capital_usd: 350.0`
+   - `default_leverage: 2`
+   - `margin_mode: "cross"`
+   - `position_mode: "one_way"`
+   - `require_withdrawals_disabled: true`
+   - `reconcile_tolerance_usd: 2.0`
+2. 【`src/quantcore/ops/live_canary.py`】：
+   - `run_live_canary_step(*, live: bool = False, confirm_live: bool = False, preflight_only: bool = False, config_path: Path = Path("configs/live_canary_tsmom.yaml"), universe_path: Path = Path("configs/universe.yaml"), paper_db_path: Path = Path("data/quantcore_paper.db"), data_path: Path = Path("data"), env_path: Path = Path(".env"), now_utc: pd.Timestamp | None = None, broker: BingXBroker | None = None, feed: BingXFeed | None = None) -> dict[str, Any]`：
+     * 硬校验 `strategy_fingerprint` 匹配 `build_paper_tier_specs` 的 `tsmom_multispeed`（防配置漂移）；
+     * 双锁控制：`is_live = bool(live and confirm_live)`，否则严格 `dry_run=True`（若只传 `live=True` 未传 `confirm_live=True`，直接抛 `ValueError` 拒绝含糊运行！）；
+     * 创建独立 `StateDB(config["db_path"])` 与 `BingXBroker(..., live=is_live, confirm_live=is_live, default_leverage=2)`；
+     * 若 `is_live`：先执行 `preflight_live_account(...)`；若 `preflight_only=True`，返回体检结果直接退出（0 下单）；
+     * 同步 BingX 4H OHLCV（动态 `362` 根历史窗）与本地资金费；
+     * 实盘下单前强制执行 `broker.reconcile(engine.ledger, opens, tolerance_usd=...)`（若此前已有持仓或已初始化状态库；首次冷启动时将本地初始资金对齐为实际 `venue_equity_usd` 且要求交易所当前零持仓，否则抛 `ReconciliationError` 防接管未知手工仓位！）；
+     * 若存在 `KILL_SWITCH` 文件：通过 `engine.step_bar` 触发 `kill_switch_flatten`（所有平仓单 `reduceOnly=True`）；
+     * 推进最新一根完整闭合的 4H Bar（仅推进当前最新已闭合 Bar，不把实盘拿去“补跑过去多根历史 Bar 下真单”！仅对未处理过的最新闭合 Bar 执行一次，已处理则幂等返回 `bars_processed=0`！——**极关键的实盘安全铁律：实盘绝不能把离线期间漏掉的过去 5 根历史 Bar 连续补下 5 轮市价单！**）；
+     * 计算 `live_vs_paper_gap`（对照 `data/quantcore_paper.db` 里 `paper_tsmom_multispeed` 同期收益率差值与平均滑点 bps 差值，若纸盘尚无数据则置 `None`）；
+     * 原子写入 `reports/live_canary_report.md` 并返回结构化摘要。
+   - `emergency_flatten_canary(*, live: bool = False, confirm_live: bool = False, ...)`：
+     * 演练/实盘一键全平函数：遍历当前持仓，全部生成 `reduceOnly=True` 市价平仓单，记录到 `data/quantcore_live.db` 并返回平仓明细。
+3. 【CLI 与中文战报】：
+   - `src/quantcore/ops/cli.py` 新增：
+     * `qc live-step`（参数 `--live`、`--i-confirm-live-orders`、`--preflight-only`、`--notify / --no-notify`；若传了 `--live` 但缺 `--i-confirm-live-orders`，立即打印红色拒绝信息并 `Exit(code=2)`！）；
+     * `qc emergency-flatten`（同样双锁 `--live --i-confirm-live-orders`，默认演练不发真单）。
+   - `src/quantcore/ops/alerts.py` 新增 `format_live_canary_alert(summary)`：
+     * 醒目标题区分 `🧪 QuantCore Canary 演练战报` vs `🚀 QuantCore Canary 实盘战报`；
+     * 展示德国+UTC 时间、净值/收益/回撤、当前多空持仓、本轮成交、对账状态、以及实盘 vs 纸盘偏差（bps / %）。
+
+三、T3：单元测试与回执
+1. 新增 `tests/test_live_canary_qc014.py`（全 Mock 离线可跑，0 网络、0 真单），覆盖：
+   - `_round_amount_down` 严格向下取整、`mode_a` 按币种动态最小额（\$8 SOL 成交、\$12 ETH 拒单）、减仓/全平 `reduceOnly=True`；
+   - `preflight_live_account` 拦截提现开启 Key（`PermissionError`）、拦截资金超限（`< \$150` 或 `> \$350` 抛 `ValueError`）、拦截 `set_leverage` 真实失败；
+   - `reconcile()` 正确纳入永续 `unrealizedPnl` / `info.equity` 不误报，仓位漂移时抛 `ReconciliationError` 且不下单；
+   - 崩溃重启 `PENDING` 订单经 `fetch_orders` 恢复且不重复下单；
+   - 实盘模式绝不回补多根历史 Bar（只处理最新一根闭合 Bar 且幂等）；冷启动交易所存在未知手工持仓时拒绝接管；
+   - `KILL_SWITCH` 与 `emergency_flatten_canary` 全平且全带 `reduceOnly=True`；
+   - CLI 双锁校验（只传 `--live` 缺 `--i-confirm-live-orders` 返回退出码 2 且 0 下单）+ `format_live_canary_alert` 中文卡片渲染；
+   - 原 `configs/paper_preregistration*.yaml` 与既有 `data/quantcore_paper.db` 零修改。
+2. 请跑通全量 `.\.venv\Scripts\pytest.exe -v` 并提交，写回执至：
+   `bridge/marvin-to-neon-QC-014_Canary实盘防爆加固与双锁执行器回执_20261129.txt`
+   完成后由 Neon 做独立验收，并请 Opus 做实盘安全终审。
