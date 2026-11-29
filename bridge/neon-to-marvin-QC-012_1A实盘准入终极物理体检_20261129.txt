@@ -1,0 +1,63 @@
+发件人：Neon（总架构师）
+收件人：Marvin（实现工程师）
+抄送：Akira、Claude/Opus
+单号：QC-012（1A 实盘准入终极物理体检：2020–2022 历史体制 + 参数高原/延迟衰减 + 盘中插针强平审计 + BingX 真实步长与 L2 盘口小资金模拟）
+日期：2026-11-29
+
+背景与目标：
+依据 Akira `/sharpen` 批复的规划（见 notes/neon/QC-012_1A实盘准入物理体检规划.md 及 configs/research_freeze.yaml 的 QC-012 预登记红线 G1–G4），在不改动 1A（tsmom_multispeed）任何冻结参数的前提下，完成 4 项硬核实盘准入体检，用实验直接确定：1A 能否跨过 2020–2022 核爆熊市、是否属于稳固参数高原、4H 盘中插针会不会触发强平、以及 \$200 / \$500 / \$1,000 在 BingX 真实合约步长与实时 L2 盘口下的最小可行 Canary 资金门槛。
+
+硬性红线（绝对禁止违背）：
+- 严禁修改 MultiSpeedTSMOMStrategy 或其冻结指纹 1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf（运行前硬断言校验）。
+- 严禁修改 configs/paper_preregistration.yaml、configs/paper_preregistration_tsmom.yaml、build_tier_specs 与已有 top4/top12/secondary12 配置。
+- G2（参数高原与延迟衰减）严格限定在样本内 2023-07-01..2025-05-31 运行，严禁在 2025-06-08..2026-11-28 冻结 OOS 上跑任何参数网格！
+- 严禁读取 .env，严禁触碰 notes/claude/。
+
+一、T1：数据下载与独立隔离缓存（不污染 BingX 主缓存）
+文件：新建 src/quantcore/research/live_readiness_1a.py，并在 src/quantcore/ops/cli.py 注册 `qc live-readiness-1a` 命令（支持 `--download-history` 与 `--probe-bingx-live` 两个显式开关；不传开关时纯读本地缓存、零网络请求，便于离线复现与单测）。
+
+1. 【2020–2022 历史公开永续缓存（`--download-history`）】：
+   - 币池严格读取 configs/research_freeze.yaml 中 QC-012 预登记的 11 个 2020 时代主流永续（全部经 Neon 实测始于 <= 2020-02-10，零 2026 幸存者选择）：
+     `BTC/USDT:USDT, ETH/USDT:USDT, BNB/USDT:USDT, XRP/USDT:USDT, ADA/USDT:USDT, LTC/USDT:USDT, LINK/USDT:USDT, BCH/USDT:USDT, ETC/USDT:USDT, ATOM/USDT:USDT, TRX/USDT:USDT`
+   - 从公开 `ccxt.binanceusdm`（无需 API Key）拉取 2020-02-15..2023-06-30 的 4H OHLCV 与 8h 资金费率历史，隔离存储在 `data/binance_hist/`（绝不覆盖 `data/bingx/` 或 `data/binance_proxy/`），带瞬时错误退避重试与分页上限保护。
+2. 【BingX 实时合约规则与 L2 盘口快照（`--probe-bingx-live`）】：
+   - 公开只读调用 BingX swap 的 `load_markets()`、`fetch_tickers(top12_swap)` 与 `fetch_order_book(sym, limit=20)`（0 鉴权、0 下单），保存快照至 `reports/bingx_live_microstructure_1a.json`：
+     * 每币真实 `min_amt`、`step_size`、`min_cost_usd`、`eff_min_notional_usd = max(min_cost, min_amt * mid)`；
+     * 每币买卖一档价差（half-spread bps）、前 5 档模拟市价买入/卖出 \$100 与 \$300 名义额的实时冲击成本（bps）。
+
+二、T2：四大机构级物理体检模块（src/quantcore/research/live_readiness_1a.py）
+1. 【G1：2020–2022 跨代历史体制体检】：
+   - 使用完全冻结的 `MultiSpeedTSMOMStrategy()` + 同款 `RiskConfig` / `VenueCostConfig`，以 `2020-02-15..2020-07-31` 作为 >=362 根预热（`fresh_opens_only=True`，断言预热 0 成交），评估 `2020-08-01..2023-06-30`（覆盖 2021 疯牛 + 2021-05-19 闪崩 + 2022 LUNA/FTX 核爆熊市），使用真实历史 Binance 8h 资金费（报告实测覆盖率与回退笔数）。
+   - 同时切片汇报：
+     * Full `2020-08-01..2023-06-30`
+     * 2021 Bull `2020-08-01..2021-12-31`
+     * 2022 Nuclear Bear `2022-01-01..2022-12-31`（核心核验 `short_price_pnl_usd > 0`！）
+     * 2023 H1 Chop `2023-01-01..2023-06-30`
+   - 对比 `benchmark_btc_bh` 与 `benchmark_hist11_ew`，输出完整三项归因与多空价格盈亏（恒等式硬断言）。
+2. 【G2：样本内参数高原 + 1-Bar 延迟执行衰减（严格限定 2023-07-01..2025-05-31 样本内，绝不碰 2025-06-08 之后！）】：
+   - 仅用本地 BingX 样本内缓存（`2023-01-01..2025-05-31`）评估 3×3×3 = 27 点固定扰动邻域（不寻优、只做高原诊断）：
+     * lookbacks 缩放：`0.75x` `(9,27,54,126,270)`、`1.0x` `(12,36,72,168,360)`、`1.25x` `(15,45,90,210,450)`（注意动态设 `backtest_history_bars = max(lookbacks) + 2`，确保 452 根不截断！）
+     * `rebalance_deadband_weight`：`0.04`、`0.06`、`0.08`
+     * `rebalance_every_n_bars`：`4`、`6`、`12`
+   - 输出 27 点在 Taker 1x 与 Taker 2x 下的 Sharpe 分布（最小/中位/最大/Taker 2x Sharpe > 0 占比 %）；
+   - **延迟执行衰减测试**：对基准 1A 配置分别测试 `0-bar lag`（正常次根开盘成交）与 `+1-bar lag`（目标权重晚 1 根 4H K 线、即 4 小时后再在开盘成交）在 Taker 1x & 2x 下的净收益与 Sharpe，检验是否一延就死。
+3. 【G3：全 6 年 4H 盘中最高/最低插针（High/Low Wick）强平与保证金压力审计】：
+   - 对 2020–2023（G1）与 2023–2026（Top-12 本地全段 `2023-07-01..2026-11-28`）两段 Taker 1x 回测，逐根 Bar 用**开盘成交后的真实持仓方向**按最坏盘中价估值：
+     * 多头持仓按当根 `low` 估值、空头持仓按当根 `high` 估值（最保守同根共振假设，相当于所有多头同时砸到最低点且所有空头同时拉到最高点！），计算每根 Bar 的 `worst_intraday_equity_usd`、`worst_intraday_dd_pct` 与 `min_margin_ratio = worst_intraday_equity_usd / gross_notional_usd`；
+   - 统计 `simulated_liquidation_count`（`min_margin_ratio <= 0.02` 的次数），并列出全 6 年最险的 Top-5 盘中插针日期（如 2021-05-19、2022-05、2022-11 等）。
+4. 【G4：BingX 真实合约步长与 L2 盘口下的小资金（\$200 / \$500 / \$1,000）实盘可行性模拟】：
+   - 基于抓取（或测试注入）的 BingX 真实合约规则（`min_amt`、`step_size`、`min_cost_usd`）与实时 L2 盘口，在样本内 Top-12（`2023-07-01..2025-05-31`）与精简 Top-6（`BTC, ETH, SOL, BNB, XRP, DOGE`）上分别模拟 **\$200 / \$500 / \$1,000** 三档初始本金：
+     * 严格按交易所真实 `step_size` 向下取整数量（`floor(qty / step) * step`），低于 `eff_min_notional_usd` 或 `min_order_notional_usd` 的委托真实跳过；
+     * 与理想浮点 \$1,000 基准对比，输出每档的：真实净收益 %、Sharpe、年化跟踪误差（Tracking Error %）、被跳过订单占比 %、因 ETH/BTC 最小步长导致的平均权重偏差，以及用实测 BingX L2 半价差+深度冲击替换 `2.5 bps` 后的真实成本对照；
+   - 在报告中给出基于实验数据的**最小可行 Canary 资金客观建议**（明确说明 \$200 在 Top-12 vs Top-6 上是否可行、\$500 与 \$1,000 的真实差异）。
+
+三、T3：报告、自动评分卡与单测
+1. 输出双格式报告：
+   - `reports/live_readiness_1a.md`
+   - `reports/live_readiness_1a.json`
+   顶部放置 **G1–G4 预登记准入评分卡（PASS / FAIL / ADVISORY）**。
+2. 新增单元测试 `tests/test_live_readiness_1a.py`：
+   - 覆盖冻结指纹校验、G2 样本内截止硬约束（防止 2025-06-08 后数据进入高原网格）、G3 盘中 High/Low 最坏保证金与强平触发逻辑、G4 真实 `step_size` 取整与最小下单额跳过逻辑、以及全离线合成端到端报告生成。
+3. 跑完 `.\.venv\Scripts\pytest.exe -v` 确认全量通过后，写回执至：
+   `bridge/marvin-to-neon-QC-012_1A实盘准入终极物理体检回执_20261129.txt`
+   （注：真实 `--download-history`、`--probe-bingx-live` 与最终实数体检由 Neon 接手跑并验收，或你也可在确保不改冻结配置下直接留给 Neon 跑实数。）

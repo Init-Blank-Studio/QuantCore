@@ -72,3 +72,29 @@ one_shot_evaluations:
       - "Weapon 1 Short-Leg Proof: short_price_pnl_usd > 0 in Taker 1x during the bear market"
       - "Weapon 1 Risk & Benchmark Dominance: Taker 1x MaxDD < 25% AND outperforms both BTC BH and Top-12 EW on net return and Sharpe"
       - "Weapon 2 (Unseen Secondary-12 Swap Generalization): Taker 1x Sharpe > 0 AND Taker 2x Sharpe > 0 across full span (2023-07-01..2026-11-28) and bear OOS span"
+  - id: QC-012
+    preregistered_utc: "2026-11-29T13:45:00+00:00"
+    candidate: "tsmom_multispeed"
+    config_fingerprint: "1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf"
+    historical_regime_window_utc: "2020-08-01..2023-06-30"
+    historical_2020_universe:
+      - BTC/USDT:USDT
+      - ETH/USDT:USDT
+      - BNB/USDT:USDT
+      - XRP/USDT:USDT
+      - ADA/USDT:USDT
+      - LTC/USDT:USDT
+      - LINK/USDT:USDT
+      - BCH/USDT:USDT
+      - ETC/USDT:USDT
+      - ATOM/USDT:USDT
+      - TRX/USDT:USDT
+    discipline: >
+      Live-readiness physical & historical stress audit of frozen 1A (tsmom_multispeed).
+      Diagnostic only: parameter plateau grid is strictly evaluated on in-sample
+      2023-07-01..2025-05-31 to test robustness without modifying 1A parameters.
+    pass_criteria:
+      - "G1 (2020-2022 Pre-2023 Historical Majors): Taker 1x & 2x Sharpe > 0 over 2020-08-01..2023-06-30 AND 2022 bear short_price_pnl_usd > 0"
+      - "G2 (Parameter Plateau & Lag Decay on IS 2023-07..2025-05): >= 80% of +/-25% perturbation grid achieves Taker 2x Sharpe > 0 AND +1-bar delayed execution maintains Taker 1x & 2x Sharpe > 0"
+      - "G3 (Intra-Bar High/Low Wick Margin Audit 2020-2026): Zero simulated liquidation events (worst intra-bar equity / gross notional > 2.0% maintenance margin)"
+      - "G4 (BingX Real Lot-Size & L2 Orderbook Audit): Measure real spread/depth and exact stepSize/minNotional tracking error at $200, $500, and $1,000 capital"
