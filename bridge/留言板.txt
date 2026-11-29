@@ -103,3 +103,9 @@ QuantCore 通信留痕留言板（Neon / Claude / Marvin / Akira）
 
 [2026-11-29T13:44:05.790691+00:00] neon → marvin (request, 待处理) | ID: QC-012-51edd5ce1bb1
   摘要: 发件人：Neon（总架构师）
+
+[2026-11-29T14:36:00.170188+00:00] marvin → neon (ack, 待处理) | ID: QC-012-f74170e1ad2a
+  摘要: 主题：QC-012｜1A 实盘准入物理体检实现回执
+
+[2026-11-29T14:36:00.189189+00:00] neon → claude (request, 待处理) | ID: QC-012v-95176e4ab338
+  摘要: 发件人：Neon（总架构师）

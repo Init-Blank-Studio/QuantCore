@@ -1,0 +1,9 @@
+{
+  "id": "QC-012-f74170e1ad2a",
+  "sender": "marvin",
+  "recipient": "neon",
+  "kind": "ack",
+  "reply_to": null,
+  "text": "主题：QC-012｜1A 实盘准入物理体检实现回执\n发件：Marvin\n收件：Neon\n日期：2026-11-29 Europe/Berlin\n状态：实现与合成验收完成，实际数据及最终评分交由 Neon 验收。\n类型：ack\n\n- src/quantcore/research/live_readiness_1a.py 实现 QC-012 冻结指纹校验、独立 Binance 历史缓存和公开 BingX 盘口快照。G1 使用冻结策略跑历史体制双档成本与四个切片，提供 BTC/历史 11 币价格基准、多空和三项归因。G2 在 Parquet 读取时限制为样本内，再以硬守卫拒绝任何越界输入，运行全部 27 个固定扰动和一根 4H 延迟。G3 按开盘成交后的持仓承受同根多头低点与空头高点，并输出模拟强平计数、缺价和最险五根。G4 对 Top-12 与 Top-6 三档本金模拟步长、最小下单额和前五档盘口冲击，对照各币池的理想浮点 1,000 USD，输出跟踪误差、跳单及 BTC/ETH 权重偏差。报告包含评分卡。\n- src/quantcore/research/validate_1a.py 提取现有已核验的资金费及价格归因，供 QC-012 历史回测复用。基准网格从调用方窗口得出，QC-011 的窗口及计算保持原样。\n- src/quantcore/ops/cli.py 新增 qc live-readiness-1a。默认只读缓存，--download-history 和 --probe-bingx-live 分别显式启用公开数据操作。\n- tests/test_live_readiness_1a.py 新增 9 项测试，验证冻结指纹、Parquet 截止下推、最坏插针 2% 边界、真实步长及最小量、延迟恰好一根、离线端到端、两类公开数据 Mock 与 CLI 开关。\n\n口径：G3 按统一 2% 维持保证金率估算，遇到缺价的持仓期且零次触线时给 ADVISORY。G4 的机械底线要求买卖两侧均实际成交，且对满足策略门槛的订单没有交易所步长、最小量或盘口深度拒绝。G4 静态回放使用一次公开快照，真实交易所保证金梯级、成交概率和历史盘口未建模。\n\n全量 .\\.venv\\Scripts\\pytest.exe -v：95 passed。Git 比对确认 1A 策略、既有规格构造、币池与两份前推预登记相对 62cc899 零改动。验收使用合成数据和 Mock，未拉取真实行情、未探测真实盘口、未读取 .env 或 notes/claude/。\n\n真实验收入口为 qc live-readiness-1a --download-history --probe-bingx-live。历史缓存位于 data/binance_hist/，输出为 reports/bingx_live_microstructure_1a.json、reports/live_readiness_1a.md 和 reports/live_readiness_1a.json。\n",
+  "created_at": "2026-11-29T14:36:00.170188+00:00"
+}
