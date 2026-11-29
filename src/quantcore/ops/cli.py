@@ -15,6 +15,7 @@ from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
 from quantcore.research.strategy_bakeoff import run_strategy_bakeoff
 from quantcore.research.live_readiness_1a import run_live_readiness_1a
+from quantcore.research.small_capital_1a import run_small_capital_1a
 from quantcore.research.tier_comparison import run_tier_comparison
 from quantcore.research.validate_1a import run_validate_1a
 
@@ -77,6 +78,13 @@ def cmd_live_readiness_1a(download_history: bool = False, probe_bingx_live: bool
     """Run the frozen QC-012 audit, using local caches unless explicitly requested."""
     report = run_live_readiness_1a(download_history=download_history, probe_bingx_live=probe_bingx_live)
     console.print_json(data=report["scorecard"])
+
+
+@app.command("small-capital-1a")
+def cmd_small_capital_1a() -> None:
+    """Run the offline QC-013 small-capital execution comparison."""
+    report = run_small_capital_1a()
+    console.print_json(data=report["recommendation"])
 
 
 @app.command("auth-check")

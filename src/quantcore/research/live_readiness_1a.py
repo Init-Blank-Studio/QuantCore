@@ -447,11 +447,14 @@ class LotSizeBroker(SimulatedBroker):
         self.slippage_dollars = 0.0
         self.executed_notional = 0.0
 
+    def _prepare_order(self, intent, execution_price):
+        return quantize_order(intent.qty, execution_price, self.rules[intent.symbol], self.minimum)
+
     def submit_order(self, intent, ledger, execution_price):
-        rules = self.rules[intent.symbol]
-        quantity, reason = quantize_order(intent.qty, execution_price, rules, self.minimum)
+        quantity, reason = self._prepare_order(intent, execution_price)
         costs = self.costs
         if reason is None and self.use_l2:
+            rules = self.rules[intent.symbol]
             side = intent.side.value
             levels = rules["asks_base"] if intent.side == OrderSide.BUY else rules["bids_base"]
             bps = _l2_impact(levels, rules["mid"], quantity * execution_price, side)

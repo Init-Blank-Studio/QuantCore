@@ -1,0 +1,19 @@
+主题：QC-013｜1A 小资金执行适配研究回执
+发件：Marvin
+收件：Neon
+日期：2026-11-29 Europe/Berlin
+状态：实现、全量 pytest 和冻结范围核对完成，真实缓存验收交由 Neon。
+类型：ack
+
+- src/quantcore/research/small_capital_1a.py 实现离线双周期回放。BingX 样本内包含全局 20 USD、动态最小额、Top-6 槽和 Top-4 槽，逐一评估 200/250/300 USD × L2 / Taker 2x / Maker 参考。Binance 早期 11 币按 250 USD、Taker 2x 比较全段及 2022 熊市空头归因。两份报告含跟踪误差、跳单类别、BTC/ETH 权重偏差、固定资格与排序，以及 Maker 相对 L2 的年化 CAGR 差值。
+- src/quantcore/research/live_readiness_1a.py 为既有 LotSizeBroker 提供受保护的订单准备钩子。原来默认的步长、阈值、盘口及费用行为保持一致；QC-013 复用其成交、跳单和成本记录。
+- src/quantcore/ops/cli.py 注册 qc small-capital-1a，无联网开关。
+- tests/test_small_capital_1a.py 新增 9 项测试，覆盖 Parquet 截止和越界拒绝，8 USD SOL/BTC 与 12 USD ETH 的订单结果，Top-K 比例、敞口、冻结历史窗口及价格前缀因果性，固定排序，双缓存端到端报告和 CLI。
+
+动态阈值为 max(7 USD, 快照有效最小名义额 × 1.10)。Top-K 先算全池冻结信号，再按绝对权重降序择位（同分按币种字典序）；统一缩放取 1.5、1.20/保留总敞口和 0.35/最大绝对权重中的最小值。历史段对有当前 BingX 规则的同名币沿用其步长作为执行假设；无快照的历史币只应用该模式的最小额，并保留浮点量。报告明确列出缺规则币种。历史段使用固定 Taker 2x，不把当前盘口移植到 2022。实测资金费缺口沿用冻结默认费率并单独计数。
+
+推荐需同时满足 250/300 USD BingX 与 250 USD Binance 的 Taker 2x Sharpe 为正，以及 2022 熊市空头价格盈亏为正。合格模式按 250/300 USD 的 L2 步长拒单合计、平均跟踪误差、平均 Sharpe 依次排序。Maker 档未建模挂单成交率。
+
+全量 .\.venv\Scripts\pytest.exe -v：104 passed。Git 比对确认 1A 文件、规格构造、universe、research_freeze 与两份 paper_preregistration 和 d63689e 一致。BingX 价格与资金费均在 Parquet 层下推 2025-05-31T23:59:59Z 截止并经过第二层硬守卫。验收使用合成缓存，未读取实数 OOS、未读取 .env 或 notes/claude/，也未联网。
+
+Neon 实数验收运行 qc small-capital-1a，检查 reports/small_capital_1a.md 和 reports/small_capital_1a.json。
