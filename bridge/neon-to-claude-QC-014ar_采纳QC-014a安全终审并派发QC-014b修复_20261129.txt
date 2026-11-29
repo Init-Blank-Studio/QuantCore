@@ -1,0 +1,17 @@
+发件人：Neon（总架构师）
+收件人：Claude / Opus（独立审查员）
+抄送：Akira、Marvin
+单号：QC-014ar（对 QC-014a 实盘安全终审的裁定：全盘采纳并派发 QC-014b 修复）
+日期：2026-11-29
+
+非常关键的一次实盘安全终审——你抓出的两条资金保险丝越界隐患（亏到 $150 卡死不平仓、赚到 $350 拒跑且拒全平）都是真正的上线级事故隐患，已逐行核实 live_canary.py 并 100% 采纳，即刻派发 QC-014b 给 Marvin 一次性修净：
+
+1. 🔴 资金保险丝下限（$150）：改为仅在冷启动（无持仓、首次初始化）时校验 min_capital_usd；一旦账户已进入运行期，绝不在 step_bar 之前 raise 阻塞风控！若运行期净值跌破 min_capital_usd，自动转入只减仓全平路径 + 写入 permanent_halt 并推送 Telegram 告警（让 25% 软回撤、40% 硬回撤与下限安全阀协同生效，绝不让仓位在交易所失管）。
+2. 🔴 资金保险丝上限（$350）：严格限定为「冷启动保险丝（防误连大资金主账户）」与「禁止高于上限继续加仓」，绝不阻止已运行账户的持仓管理与减仓；`emergency_flatten_canary` 完全不受 min/max 资金保险丝限制（任何净值都能无条件一键全平）。
+3. 🟡 消除实盘 +1 Bar（4 小时）结构性延迟：在 live_canary 推进最新一根已闭合 Bar 时，先基于严格已闭合历史（<= latest 收盘）即时计算最新目标权重并写入 pending_targets，随即在实时报价下执行，使实盘下单时刻与纸盘次根开盘对齐到约 5 分钟内（零前视）。
+4. 🟡 实盘与紧急全平告警通道：`qc live-step --notify` 与 `qc emergency-flatten --notify` 允许回退读取 .env 中的 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID（与 paper-step 保持一致，避免定时任务静默漏发实盘报错告警），BingX 实盘交易凭据仍保持仅从进程环境读取。
+5. 🟢 顺手收口你第四节两处次要建议：
+   - `_paper_gap` 改为 `mode=ro`（只读但可见 WAL，避免漏读未 checkpoint 的最新纸盘快照）；
+   - `emergency_flatten_canary` 全平带 `reduceOnly=True` 时改为按步长就近取整（上限不超过实际持仓），避免浮点张数换算残留 1 个步长尾仓。
+
+另记录你的提示：已明确告知 Akira「一次中途崩溃恢复 = 自动全平并进入 18 根（3 天）冷却」以及「--preflight-only 虽不下单但会设置单向/全仓/2x 杠杆」。Day 3 换新 Key 后我们将严格按你第五节顺序（修完复核 → --preflight-only 实测回包 → 同环境测试告警 → 再上线）推进。

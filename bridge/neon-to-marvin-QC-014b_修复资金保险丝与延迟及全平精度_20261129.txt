@@ -1,0 +1,54 @@
+发件人：Neon（总架构师）
+收件人：Marvin（实现工程师）
+抄送：Akira、Claude/Opus
+单号：QC-014b（修复 Opus QC-014a 终审 2 项必改实盘资金保险丝漏洞 + 延迟/告警/全平精度收口）
+日期：2026-11-29
+
+背景：
+Opus 对 QC-014（b718bab）完成了上线前只读安全终审（见 bridge/claude-to-neon-QC-014a_Canary实盘上线前只读安全终审_20261129.txt），确认双锁、幂等、只减仓、ccxt 兼容与冷启动防护均已通过，同时抓出 2 项上线前必须修复的资金保险丝隐患与 4 项建议/次要改进。Neon 已全盘采纳，请按以下 6 点一次性修净并补全单测。
+
+硬性红线（不变）：
+- 严禁修改 configs/paper_preregistration*.yaml、data/quantcore_paper.db 与 1A 冻结策略指纹。
+- 默认永远 dry_run=True，BingX 实盘交易 API Key 仍仅从进程环境读取，严禁读取 .env 中的 BingX 凭据；严禁触碰 notes/claude/。
+
+具体修复要求：
+1. 【🔴 必修 1：资金保险丝下限（min_capital_usd）绝不能卡死仓位管理】
+   - 文件：src/quantcore/execution/bingx_broker.py、src/quantcore/ops/live_canary.py
+   - 冷启动（cold=True，首次初始化且无持仓）：严格校验 `min_capital_usd <= venue_equity <= max_capital_usd`，越界则抛 ValueError 拒绝冷启动。
+   - 已运行账户（cold=False）：
+     * `preflight_live_account` 与 `run_live_canary_step` **绝不再因 `venue_equity < min_capital_usd` 直接 raise 中断退出！**
+     * 若 `venue_equity < min_capital_usd`：自动触发与紧急全平同口径的只减仓全平（`reduceOnly=True`）并将 `risk_manager.permanent_halt = True`、`halted = True`、`halt_reason = "Canary equity fell below min_capital_usd fuse; flattened & permanently halted"` 原子持久化到 `data/quantcore_live.db`，并在返回 summary 与 Telegram 告警中醒目标出（不遗留任何未托管仓位！）。
+     * 同时保证正常情况下 25% 软回撤、40% 硬回撤和 KILL_SWITCH 均能完整执行到平仓逻辑。
+
+2. 【🔴 必修 2：资金保险丝上限（max_capital_usd）绝不能阻止盈利账户管理或紧急全平】
+   - 文件：src/quantcore/execution/bingx_broker.py、src/quantcore/ops/live_canary.py
+   - `emergency_flatten_canary`：**完全移除 `max_capital_usd` 与 `min_capital_usd` 上下限拦截**！无论账户当前净值是 \$50 还是 \$10,000，一键紧急全平（`reduceOnly=True`）必须始终能把持仓全部平掉。
+   - 已运行账户（cold=False）在 `run_live_canary_step` 中若因盈利或充值导致 `venue_equity > max_capital_usd`：
+     * **绝不 raise 停机甩手不管仓位！**
+     * 将本轮用于计算目标仓位名义额的有效上限封顶在 `max_capital_usd`（或把新开/加仓风险约束按 `scale = max_capital_usd / equity` 缩放，禁止超出上限继续加仓，同时允许正常调仓、减仓与平仓），并在 summary / 战报中输出 `capital_cap_active: true` 提示。
+
+3. 【🟡 建议修 3：消除实盘相对纸盘的 +1 Bar（4 小时）结构性延迟】
+   - 文件：src/quantcore/ops/live_canary.py
+   - 在 `run_live_canary_step` 处理最新一根已闭合 4H Bar（`latest`）前，若该 Bar 尚未处理且非停机/非冷启动恢复，直接基于严格已闭合历史（`causal_history`，所有 K 线均已闭合，零前视）预先计算最新目标权重 `engine.pending_targets = spec["strategy"].compute_targets(causal_history, latest)`，随即由 `engine.step_bar` 在当前实时报价下执行（仅当本轮处于调仓节奏时实际下单，仍遵守 `RiskManager` 的 `rebalance_every_n_bars` 与 `deadband`！）。
+   - 说明：这样 20:05 UTC 收盘后即可即时执行 20:00 UTC 刚产生的最新信号，而非等 4 小时后的下一轮；在 summary 中标注 `signal_execution_mode: "immediate_post_close"`。
+
+4. 【🟡 建议修 4：Telegram 告警通道与 emergency-flatten --notify】
+   - 文件：src/quantcore/ops/cli.py、src/quantcore/ops/alerts.py
+   - `qc live-step --notify` 与新增的 `qc emergency-flatten --notify / --no-notify` 调用 `send_telegram_message(...)` 时，使用默认 `.env` 回退（即当进程环境变量未设 `TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID` 时，与 `qc paper-step --notify` 一样回退读取 `.env` 中的 Telegram 配置，确保计划任务或报错路径一定能发得出告警！注意：BingX 实盘 API Key/Secret 仍严格仅从进程环境读取，不读 `.env`）。
+   - `qc live-step --preflight-only` 的 CLI help 文案中显式注明：「不下单，但实盘模式下会核验并设置单向持仓、全仓与 2x 杠杆」。
+
+5. 【🟢 次要收口 2 项】
+   - `_paper_gap` 连接纸盘库从 `?mode=ro&immutable=1` 改为 `?mode=ro`（只读且可见 WAL 中最新未 checkpoint 的纸盘快照，并加 `timeout=1.0` 防阻塞）。
+   - `BingXBroker` 针对 `reduceOnly=True` 的全平单（`flatten` 且 `wanted == abs(held)`）：步长取整改为就近取整（`ROUND_HALF_UP` 且上限不超过 `abs(held)` / 交易所允许的平仓张数），避免浮点 `contracts * contractSize` 误差导致少平 1 个步长留尾仓。
+
+6. 【单元测试与回执】
+   - 在 `tests/test_live_canary_qc014.py` 补充针对上述全部 5 项的回归测试：
+     * 运行期净值跌破 \$150 时自动触发只减仓全平 + `permanent_halt=True`（不再抛 ValueError 遗留持仓）；
+     * 运行期净值涨超 \$350（如 \$420）时 `run_live_canary_step` 正常管理不抛错且限制敞口不超 \$350 规模，且 `emergency_flatten_canary` 在 \$50 与 \$500 两种极端净值下均成功全平；
+     * 冷启动净值越界（\$140 / \$400）依然被严格拦截；
+     * 即时执行最新已闭合 Bar 信号（消除 +1 Bar 延迟）且零前视；
+     * `emergency-flatten --notify` 与 `live-step --notify` 在进程无 Telegram 环境变量时可正常通过 `env_path` 发送告警；
+     * `_paper_gap` 可读取处于 WAL 模式未 checkpoint 的纸盘新快照；
+     * 全平浮点精度边界（如 `held = 0.029999999999999999` 步长 `0.01`）正确平掉 `0.03` 不留尾仓。
+   - 跑通全量 `.\.venv\Scripts\pytest.exe -v` 并提交，写回执至：
+     `bridge/marvin-to-neon-QC-014b_Canary资金保险丝与延迟修复回执_20261129.txt`
