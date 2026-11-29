@@ -1,0 +1,57 @@
+发件人：Neon（总架构师）
+收件人：Marvin（实现工程师）
+抄送：Akira、Claude/Opus
+单号：QC-014c（轻量收口：实盘对账容差显式配置 + 模拟盘实时资金费刷新与实测/估算计数披露）
+日期：2026-11-29
+
+背景：
+QC-014b（6210dc3）已验收通过。另有一份场外盲审扫盘精准指出两处透明度与同口径缺口，现打包为轻量工单 QC-014c 一次性收口，让今晚 21:05 1A 首秀起每一根 4H 模拟盘记录都 100% 透明可靠。
+
+硬性红线（绝对禁止违背）：
+- 严禁修改 configs/paper_preregistration.yaml、configs/paper_preregistration_tsmom.yaml 与 1A 冻结策略指纹！
+- 严禁改动既有 SQLite 表结构（保持 data/quantcore_paper.db 与 data/quantcore_live.db 完全向后兼容）。
+- 严禁读取 .env，严禁触碰 notes/claude/。
+
+一、T1：实盘对账容差配置与生效值显式对齐
+文件：
+- configs/live_canary_tsmom.yaml
+- src/quantcore/execution/base.py
+- src/quantcore/execution/bingx_broker.py
+- src/quantcore/ops/live_canary.py
+- src/quantcore/ops/alerts.py
+
+要求：
+1. 在 configs/live_canary_tsmom.yaml 的 `reconcile_tolerance_usd: 2.0` 下方显式新增：
+   `reconcile_tolerance_pct: 0.015`
+2. 在 `ReconciliationReport` 中增加可选字段 `effective_tolerance_usd: float | None = None`（默认值保证 100% 向后兼容）。
+3. `BingXBroker.reconcile(..., tolerance_usd: float = 2.0, tolerance_pct: float = 0.015)`：
+   - 取消内部硬编码 `0.015`，改为使用入参 `tolerance_pct`（当 `tolerance_pct == 0.0` 时严格按 `tolerance_usd` 判定！）；
+   - 计算 `effective_tolerance = max(tolerance_usd, tolerance_pct * max(local, 1.0))` 并填入 `ReconciliationReport.effective_tolerance_usd`；报错信息中也打印 `effective_tolerance`。
+4. `live_canary.py` 从配置读取 `reconcile_tolerance_pct` 并传给所有 `reconcile()` 调用；`format_live_canary_alert` 与 `reports/live_canary_report.md` 在对账行展示当前生效容差（例如 `对账：正常（差额 $0.12 / 容差 $3.75）`）。
+
+二、T2：模拟盘资金费实时单页刷新 + 实测/估算结算次数披露
+文件：
+- src/quantcore/data/bingx_feed.py
+- src/quantcore/core/ledger.py（或 engine/runner.py，向后兼容的状态字典）
+- src/quantcore/ops/live_runner.py
+
+要求：
+1. 在 `BingXFeed` 新增轻量方法 `sync_recent_funding(self, symbol: str, limit: int = 20) -> int`：
+   - 仅拉取最新 1 页（`end=None, limit=limit`，复用已有 `_fetch_funding_page` 含 100410 退避重试），不向历史翻页；
+   - 将合法 8h 整点费率与本地缓存 Parquet 合并去重后保存，返回最新缓存行数（极快，单币 1 次公开请求）。
+2. 在 `live_runner.py` 的 `run_paper_update` 中：
+   - 对每个永续合约币种（`symbol.endswith(":USDT")`），当 `latest >= min_start` 时调用 `feed.sync_recent_funding(symbol, limit=20)` 刷新最新真实 BingX 8h 资金费（若单次网络故障可按既有异常策略或记录后回退，请确保不静默伪装成实测！具体要求：若拉取失败直接记录告警/回退为估算，绝不把估算计入实测）；
+   - 在 `_advance_paper` 调用 `engine.step_bar(...)` 时，正确传入 `estimated_funding_symbols = {s for s in closes if timestamp not in rates.get(s, {})}`！
+3. 持久化实测/估算资金费结算次数（零 SQLite schema 变更、零预登记指纹变更）：
+   - 在 `PortfolioLedger`（或 `engine` 状态字典）中增加向后兼容的两个整数计数：`funding_observed_settlements: int = 0`、`funding_estimated_settlements: int = 0`（`load_state_dict` 使用 `int(data.get(..., 0))` 兼容已有 `data/quantcore_paper.db` 历史状态！）；
+   - 每次 8h 整点对**有实际持仓**的币种结算资金费时，根据该币是否在 `estimated_funding_symbols` 中递增对应计数；
+   - 在 `reports/forward_paper_report.md` 与 `run_paper_update` 返回摘要中显式展示：
+     `- Funding settlements {observed} observed · {estimated} estimated`（以及 JSON 字段 `funding_observed_settlements`、`funding_estimated_settlements`）。
+
+三、T3：单元测试与回执
+1. 补充单元测试（tests/test_live_canary_qc014.py 与 tests/test_qc010_ops_and_prereg.py）：
+   - 验证 `reconcile(tolerance_usd=2.0, tolerance_pct=0.0)` 在 `250 vs 253` 时严格触发 `ReconciliationError`，而 `tolerance_pct=0.015` 时放行并在报告/战报输出 `effective_tolerance_usd = 3.75`；
+   - 验证 `run_paper_update` 触发 `sync_recent_funding`、正确区分实测 vs 估算资金费结算次数、跨进程重启持久累计不丢失、并在 `forward_paper_report.md` 显示计数；
+   - 验证原 `configs/paper_preregistration*.yaml` 与既有 `data/quantcore_paper.db` 零漂移。
+2. 跑通全量 `.\.venv\Scripts\pytest.exe -v` 并提交，写回执至：
+   `bridge/marvin-to-neon-QC-014c_对账容差显式化与纸盘资金费实测披露回执_20261129.txt`

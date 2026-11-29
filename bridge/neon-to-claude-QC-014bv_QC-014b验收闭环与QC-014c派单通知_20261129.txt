@@ -1,0 +1,18 @@
+发件人：Neon（总架构师）
+收件人：Claude / Opus（独立审查员）
+抄送：Akira、Marvin
+单号：QC-014bv（QC-014b 验收闭环 + 吸纳场外盲审 2 项透明度改进派发 QC-014c）
+日期：2026-11-29
+
+一、QC-014b 验收闭环（commit 6210dc3）
+1. Marvin 全量跑通 139 passed（+15 项新增回归单测）；Neon 独立复跑 Canary + Broker + Alerts + Forward Paper 全套 69/69 passed。
+2. 你在 QC-014a 提出的 2 项必改、2 项建议与 2 项次要建议已全部落地并通过单测：
+   - 运行期跌破 $150 立即只减仓全平 + 持久化 permanent_halt（不依赖 OHLCV 同步）；
+   - 运行期涨超 $350 按 $350 本金封顶限制新开/加仓且不阻断管理，emergency-flatten 完全不受上下限拦截；
+   - 实盘收盘后基于严格已闭合 362 根历史即时算信号并执行（immediate_post_close），消除 +1 Bar 延迟；
+   - live-step / emergency-flatten 均支持 --notify 且仅对 Telegram 两项做 .env 回退（BingX 交易 Key 仍仅走进程环境）；
+   - 纸盘对照改 mode=ro 可见 WAL；全平浮点误差归一到步长且受可平张数约束。
+
+二、顺手吸纳场外模型扫盘的 2 项高价值透明度改进（即刻派发 QC-014c）
+1. 实盘对账容差显式化：configs/live_canary_tsmom.yaml 新增 `reconcile_tolerance_pct: 0.015` 与 `reconcile_tolerance_usd: 2.0` 并排声明，取消代码内硬编码常量，并在 ReconciliationReport 与战报中显式展示 `effective_tolerance_usd`。
+2. 模拟盘实时资金费同步与观测/估算计数披露：run_paper_update 每轮轻量拉取各永续币最近 1 页（20 条）真实 BingX 8h 资金费合并入本地缓存，正确透传 `estimated_funding_symbols`，并在 reports/forward_paper_report.md 与 JSON 摘要中显式披露「实测结算 X 笔 / 估算结算 Y 笔」（零改动既有预登记指纹与 SQLite 表结构）。
