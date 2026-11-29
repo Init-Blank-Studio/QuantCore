@@ -1,6 +1,8 @@
 # QuantCore 在 Hetzner 德国 VPS 的五步部署
 
-1. **先体检，再推 Private 库。** GitHub 新建空的 Private 仓库。在本机仓库运行 `python deploy/pre_push_security_audit.py`。看到 PASS 后，在拟推送的文件进入 Git 索引时再跑一次；遇到 FAIL，按规则和位置处理后再推。审核通过并提交后，空库可用 `git remote add origin git@github.com:OWNER/REPO.git` 和 `git push -u origin HEAD`；已有远端时先核对地址。VPS 用单独的 GitHub 只读 Deploy Key，账户密钥留在服务器。 [GitHub Deploy Key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+审计和状态导出都使用下文的项目 Python 3.12+ 命令，请勿用系统 Python 运行这两个脚本。
+
+1. **先体检，再推 Private 库。** GitHub 新建空的 Private 仓库。在本机仓库运行 `uv run --frozen --no-env-file python deploy/pre_push_security_audit.py`。看到 PASS 后，在拟推送的文件进入 Git 索引时再跑一次；遇到 FAIL，按规则和位置处理后再推。审核通过并提交后，空库可用 `git remote add origin git@github.com:OWNER/REPO.git` 和 `git push -u origin HEAD`；已有远端时先核对地址。VPS 用单独的 GitHub 只读 Deploy Key，账户密钥留在服务器。 [GitHub Deploy Key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
 
 2. **开德国 Ubuntu 24.04 小机。** 在 Hetzner Cloud 选择德国机房和 Ubuntu 24.04，用你手机或电脑的 SSH 公钥开机。用 SSH 登录有 sudo 权限的账户。 [Hetzner Cloud](https://docs.hetzner.com/cloud/servers/getting-started/creating-a-server/)
 
@@ -54,7 +56,7 @@
 ## 从 Windows 迁移到 VPS
 
 1. 在 Windows 停用纸盘与 Canary 定时任务，删除 Windows Canary 任务并确认没有在途任务。在 VPS 保持 timer 停用。同一个 BingX 账户只由选定的 VPS 实盘实例接管。
-2. 从 Windows 仓库根目录运行 `python deploy/export_state.py --out "$env:USERPROFILE\QuantCore-backups"`，如需带上行情缓存再加 `--include-market-cache`。保管好带 UTC 时间戳的 ZIP 和同目录 `manifest.json`。ZIP 内也有一份清单，包含各账本的最新快照。若导出提示 `KILL_SWITCH` 正启用，在 VPS 按原停机意图单独重建停机文件。
+2. 从 Windows 仓库根目录运行 `uv run --frozen --no-env-file python deploy/export_state.py --out "$env:USERPROFILE\QuantCore-backups"`，如需带上行情缓存再加 `--include-market-cache`。保管好带 UTC 时间戳的 ZIP 和同目录 `manifest.json`。ZIP 内也有一份清单，包含各账本的最新快照。若导出提示 `KILL_SWITCH` 正启用，在 VPS 按原停机意图单独重建停机文件。
 3. 用 `scp <归档文件> <VPS登录名>@<VPS主机名>:~/` 传 ZIP。在 VPS 先解压到空的临时目录，按清单核对文件大小及 SHA-256，再把其中的 `data/`、`reports/`、`experiments/` 合入 `/opt/quantcore/` 的对应位置。已有目标账本时先备份。用 `sudo chown -R quantcore:quantcore /opt/quantcore/{data,reports,experiments}` 修正实际存在的运行目录归属。
 4. 用清单对照四路水位。最好在下一根 4H 收盘前，用上面定义的 `qcrun paper paper-step --tier all --no-notify` 手动试一次，确认四路最后处理时间与 Windows 一致，尚未开盘的账户仍等待。若已有新收盘，先确认恢复时的原水位一致，再确认手动运行从该水位连续推进。
 5. 确认账本与纸盘报告正确后，再启用 VPS 的 paper 和 Canary timer。Canary 初始是演练，实盘仍需显式批准和双确认。

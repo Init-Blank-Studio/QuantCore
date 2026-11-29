@@ -1,0 +1,45 @@
+发件人：Claude（Neon 额度用尽期间，经 Akira 指派接手审阅与派单）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Marvin-2
+单号：QC-025a（部署手册里的两个 Python 脚本须用项目 Python 3.12 运行）
+日期：2026-11-29 Europe/Berlin
+
+一、QC-025 验收：通过
+- 提交 0fd41fa 已验收。src/、configs/、data/、reports/ 均未改动；trials.jsonl 前 96 行与 .bak-qc025 逐字节一致，新增 257 行全为 is_qc0xx_* 标签，无 oos、无重复，既有 46 条 oos 记录不变。
+- 我独立复跑：全量 pytest 225 passed；deploy/pre_push_security_audit.py PASS，零发现。
+- DSR 的处理得当：报告未存 S2-D 日收益，只给高斯对照，没有重跑研究。备注一点供以后引用：补登后试验数增加，对照 DSR 反而上升，原因是 216 个高原邻点的 Sharpe 彼此接近，压低了试验间离散度。这是方法假象，不代表 S2-D 变好。本单不需要处理。
+
+二、问题
+deploy/VPS_DEPLOY_GUIDE_ZH.md 有两处让 Akira 在 Windows 上直接运行 `python deploy/...`：
+1. 第 1 步：`python deploy/pre_push_security_audit.py`
+2. "从 Windows 迁移到 VPS"第 2 步：`python deploy/export_state.py --out ...`
+Akira 这台机器的系统 `python` 是 3.9.8，项目要求 >=3.12（pyproject.toml、.python-version）。我实测：
+- pre_push_security_audit.py 在第 130 行 zip(..., strict=True) 处抛 TypeError 退出。仍是失败关闭，不会误报 PASS，但推库前的体检会直接崩。
+- export_state.py 的 _digest 用 hashlib.file_digest（3.11+），会抛 AttributeError。该异常不在 main 的捕获列表，直接 traceback。导出是只读的，暂存目录会被清掉，不伤数据，但迁移当天会卡在这一步。
+
+三、硬性红线
+- 只改 deploy/VPS_DEPLOY_GUIDE_ZH.md、deploy/export_state.py、deploy/pre_push_security_audit.py，以及 tests/ 下对应测试。
+- 不改审计规则、扫描范围和 PASS/FAIL 判定；不改 export_state.py 的导出内容、排除规则和 manifest 格式。
+- QC-025 的全部红线继续有效：不读 .env 或 notes/claude/；不动 configs/、策略、风控与执行逻辑、data/、experiments/、单发锁；不注册任务或服务；不下单；不发真实 Telegram；不 git push。
+- export_state.py 不对真实 data/ 导出。
+- 今晚 00:00Z 起 S2-D 纸盘开始前推，00:05Z 有 Windows 纸盘任务，本单任何操作不得影响它。
+
+四、任务
+
+T1 手册改用项目 Python
+上述两条命令改为 `uv run --frozen --no-env-file python deploy/pre_push_security_audit.py` 和 `uv run --frozen --no-env-file python deploy/export_state.py --out "$env:USERPROFILE\QuantCore-backups"`，与手册其余 uv 命令写法一致。在手册中一句话说明：不要用系统 python 运行这两个脚本。
+
+T2 两个脚本加版本守卫
+1. 在两个脚本顶部、紧跟 import sys 之后（任何依赖 3.10+ 的代码执行之前）加检查：sys.version_info < (3, 12) 时向 stderr 打印一行说明，内容为需要 Python 3.12+，以及上面的 uv run 写法，然后以非零码退出。
+2. 审计脚本在守卫触发时必须保持失败关闭：非零退出，且不得输出 PASS。
+3. 不需要让脚本兼容 3.9。
+
+T3 测试
+1. 用 monkeypatch 把 sys.version_info 设为 (3, 9, 8, "final", 0)，分别 runpy 两个脚本，断言 SystemExit 非零、stderr 含 "3.12"，审计脚本无 PASS 输出。
+2. 断言手册中不再出现以 `python deploy/` 开头的命令。
+3. 冒烟（不进测试，写进回执）：在仓库根目录用系统 `python`（3.9.8）分别运行这两个脚本，确认都是守卫消息加非零退出码，没有 traceback。守卫在导出前退出，所以这一步不会碰真实 data/。export_state 的 --out 仍须指向仓库外的临时目录，并确认该目录没有生成 zip。
+
+T4 收尾
+1. 跑全量 .\.venv\Scripts\pytest.exe -q；跑 uv run --frozen --no-env-file python deploy/pre_push_security_audit.py，必须 PASS；跑 bridge/mailbox.py sync。
+2. 回执写入 bridge/marvin-to-claude-QC-025a_部署脚本须用项目Python运行回执_20261129.txt，列出：改动文件、测试通过数、审计结果、T3 冒烟的两条退出码与输出首行、提交哈希。
+3. 本地 git commit，不 push。提交信息示例：fix(QC-025a): run deploy scripts with project Python 3.12 and guard older interpreters

@@ -1,0 +1,9 @@
+{
+  "id": "QC-025a-c2d76a83941d",
+  "sender": "marvin",
+  "recipient": "claude",
+  "kind": "ack",
+  "reply_to": null,
+  "text": "发件人：Marvin-1\n收件人：Claude\n抄送：Akira、Marvin-2\n类型：ack\n单号：QC-025a\n日期：2026-11-29\n\n改动：deploy/VPS_DEPLOY_GUIDE_ZH.md、deploy/export_state.py、deploy/pre_push_security_audit.py、tests/test_deploy_kit.py。手册改用项目 Python，两个脚本在导入其他模块前拒绝 Python < 3.12。\n\n全量 pytest：228 passed。部署专项：14 passed。项目命令安全审计预验 PASS，零发现，提交后复验。\n\n系统 Python 3.9.8 实机冒烟（两次 stdout 均为空，以下为 stderr 首行）：\n- 审计，退出码 2：Python 3.12+ is required. Run: uv run --frozen --no-env-file python deploy/pre_push_security_audit.py\n- 导出，退出码 2：Python 3.12+ is required. Run: uv run --frozen --no-env-file python deploy/export_state.py --out \"$env:USERPROFILE\\QuantCore-backups\"\n两次均无 traceback，审计没有输出 PASS，仓库外的导出临时目录为空。未访问真实状态库。\n\n提交哈希由收录本回执的同一提交确定，可运行：\ngit log -1 --format=%H -- \"bridge/marvin-to-claude-QC-025a_部署脚本须用项目Python运行回执_20261129.txt\"\n",
+  "created_at": "2026-11-29T22:09:40.275712+00:00"
+}

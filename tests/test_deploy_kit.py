@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -156,3 +158,26 @@ def test_systemd_schedule_and_service_hardening(profile, minute, persistent):
     assert f"OnCalendar=*-*-* 00,04,08,12,16,20:{minute}:00 UTC\n" in timer
     assert f"Persistent={persistent}\n" in timer
     assert f"Unit={service_name}\n" in timer
+
+
+@pytest.mark.parametrize("script", ["pre_push_security_audit.py", "export_state.py"])
+def test_deploy_script_rejects_older_python_before_running(script, monkeypatch, capsys):
+    path = Path(__file__).resolve().parents[1] / "deploy" / script
+    monkeypatch.setattr(sys, "version_info", (3, 9, 8, "final", 0))
+
+    with pytest.raises(SystemExit) as caught:
+        runpy.run_path(str(path), run_name="__main__")
+
+    assert caught.value.code != 0
+    output = capsys.readouterr()
+    assert "Python 3.12+" in output.err
+    assert f"uv run --frozen --no-env-file python deploy/{script}" in output.err
+    assert output.out == "" and "PASS" not in output.err
+    assert len(output.err.splitlines()) == 1
+
+
+def test_deploy_guide_uses_project_python_for_both_scripts():
+    guide = (Path(__file__).resolve().parents[1] / "deploy/VPS_DEPLOY_GUIDE_ZH.md").read_text(encoding="utf-8")
+    assert re.search(r"(?m)(?:^\s*|`)python deploy/", guide) is None
+    assert "`uv run --frozen --no-env-file python deploy/pre_push_security_audit.py`" in guide
+    assert r'`uv run --frozen --no-env-file python deploy/export_state.py --out "$env:USERPROFILE\QuantCore-backups"`' in guide

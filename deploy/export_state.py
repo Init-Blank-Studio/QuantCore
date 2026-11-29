@@ -3,6 +3,12 @@
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):
+    print("Python 3.12+ is required. Run: uv run --frozen --no-env-file python deploy/export_state.py --out \"$env:USERPROFILE\\QuantCore-backups\"", file=sys.stderr)
+    raise SystemExit(2)
+
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
@@ -13,7 +19,6 @@ from pathlib import Path
 import shutil
 import sqlite3
 import stat
-import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 

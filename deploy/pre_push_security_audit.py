@@ -3,6 +3,12 @@
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):
+    print("Python 3.12+ is required. Run: uv run --frozen --no-env-file python deploy/pre_push_security_audit.py", file=sys.stderr)
+    raise SystemExit(2)
+
 import argparse
 from collections import defaultdict
 import hashlib
@@ -12,7 +18,6 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
-import sys
 
 IGNORED_DIRS = {"data", "logs", "reports", "experiments"}
 TRACKED_REPORTS = {"reports/tier_comparison.json", "reports/tier_comparison.md"}
