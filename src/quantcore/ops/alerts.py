@@ -1,16 +1,24 @@
 """Telegram notifications for paper operations."""
 
 import logging
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import get_ident
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
 from quantcore.ops.live_runner import load_dotenv_file
+
+
+PAPER_TIER_LABELS = {
+    "tier3a_balanced_ls_swap": "【主策略｜1.2x 多空永续】",
+    "tier1_conservative_top4_spot": "【对照｜Top-4 纯现货】",
+}
 
 
 def send_telegram_message(text: str, env_path: Path = Path(".env")) -> dict[str, Any]:
@@ -59,35 +67,78 @@ def send_telegram_message(text: str, env_path: Path = Path(".env")) -> dict[str,
     return {"sent": True, "status_code": response.status_code}
 
 
+def _short_symbol(symbol: str) -> str:
+    return symbol.removesuffix("/USDT:USDT").removesuffix("/USDT")
+
+
+def _format_fills(account: dict[str, Any]) -> str:
+    # Walk back from closing quantities to distinguish opening, reducing, and reversing.
+    quantities = {position["symbol"]: position["qty"] for position in account.get("positions", ())}
+    descriptions = []
+    for fill in reversed(account.get("new_fills", ())):
+        symbol = fill["symbol"]
+        buy = fill["side"].lower() == "buy"
+        after = quantities.get(symbol, 0.0)
+        before = after - (fill["qty"] if buy else -fill["qty"])
+        if math.isclose(before, 0.0, abs_tol=1e-12):
+            before = 0.0
+        quantities[symbol] = before
+        if before == 0:
+            action = "开多" if buy else "开空"
+        elif (before > 0) == buy:
+            action = "加多" if buy else "加空"
+        elif math.isclose(after, 0.0, abs_tol=1e-12):
+            action = "平空" if buy else "平多"
+        elif (after > 0) == buy:
+            action = "翻多" if buy else "翻空"
+        else:
+            action = "减空" if buy else "减多"
+        descriptions.append(f"{action} {_short_symbol(symbol)} @{fill['fill_price']:.8g}")
+    return "、".join(reversed(descriptions))
+
+
 def format_paper_alert(summary: dict[str, Any]) -> str:
-    timestamp = (
-        summary.get("latest_complete_close_utc") or summary.get("last_processed_close_utc")
-        or datetime.now(timezone.utc).isoformat(timespec="seconds")
-    )
-    lines = [f"QuantCore 4H Paper | {timestamp}"]
     if summary.get("error_type"):
-        lines.append(f"Update failed ({summary['error_type']})")
-        return "\n".join(lines)
+        return f"❌ QuantCore 模拟盘更新失败（{summary['error_type']}）"
+
+    timestamp = summary.get("latest_complete_close_utc") or summary.get("last_processed_close_utc")
+    utc = datetime.fromisoformat(timestamp).astimezone(timezone.utc) if timestamp else datetime.now(timezone.utc)
+    try:
+        berlin = utc.astimezone(ZoneInfo("Europe/Berlin"))
+    except ZoneInfoNotFoundError:
+        time_line = f"{utc:%Y-%m-%d %H:%M} UTC"
+    else:
+        utc_format = "%H:%M" if berlin.date() == utc.date() else "%Y-%m-%d %H:%M"
+        time_line = f"{berlin:%Y-%m-%d %H:%M}（德国） / {utc:{utc_format}} UTC"
+    lines = ["📊 QuantCore 4H 模拟盘战报", f"🕒 {time_line}"]
 
     tiers = summary.get("tiers", {summary.get("tier_id", "Paper"): summary})
-
-    def percent(value: float | None, pattern: str = ".2%") -> str:
-        return format(value, pattern) if value is not None else "n/a"
-
     for tier, account in tiers.items():
-        halt = "triggered" if account.get("halt_triggered") else "active" if account.get("halted") else "no"
-        lines.append(f"{tier} | Circuit breaker {halt}")
+        lines.extend(["", PAPER_TIER_LABELS.get(tier, tier)])
         if "equity_usd" in account:
+            pnl = account["total_pnl_usd"]
+            sign = "+" if pnl > 0 else "-" if pnl < 0 else ""
             lines.append(
-                f"Equity {account['equity_usd']:,.2f} USD | "
-                f"UTC day {percent(account.get('daily_change_pct'), '+.2%')} | "
-                f"Gross {percent(account.get('gross_exposure'))} | "
-                f"Net {percent(account.get('net_exposure'))} | "
-                f"Drawdown {percent(account.get('drawdown_pct'))}"
+                f"💰 净值：${account['equity_usd']:,.2f}（累计 {sign}${abs(pnl):,.2f} / "
+                f"{account['total_return_pct']:+.2f}%）"
             )
+            positions = " · ".join(
+                f"{'空' if position['qty'] < 0 else '多'} {_short_symbol(position['symbol'])} "
+                f"({position['weight']:.1%})"
+                for position in account.get("positions", ())
+            )
+            lines.append(f"📦 持仓：{positions or '空仓观望（100% 现金）'}")
         else:
-            lines.append("Waiting for the first complete bar")
+            lines.append("等待首根完整 4H K 线")
+        fills = _format_fills(account)
+        lines.append(f"⚡ 本轮新成交：{fills}" if fills else "⚡ 本轮无新成交")
+        if account.get("permanent_halt"):
+            lines.append("🛑 硬回撤永久停机")
+        elif account.get("halt_triggered") or account.get("halted"):
+            lines.append("⚠️ 熔断冷却中")
+        elif "drawdown_pct" in account:
+            lines.append(f"🛡️ 风控：正常（当前回撤 {account['drawdown_pct']:.2%}）")
         if account.get("blocked_at_utc"):
-            symbols = ", ".join(account.get("missing_symbols", ()))
-            lines.append(f"Missing candles at {account['blocked_at_utc']}: {symbols}")
+            symbols = "、".join(_short_symbol(symbol) for symbol in account.get("missing_symbols", ()))
+            lines.append(f"⚠️ 缺少 K 线：{symbols}（{account['blocked_at_utc']}）")
     return "\n".join(lines)

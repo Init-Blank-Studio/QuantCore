@@ -54,7 +54,7 @@ def cmd_auth_check() -> None:
 @app.command("test-telegram")
 def cmd_test_telegram() -> None:
     """Send a connectivity test without account information."""
-    result = send_telegram_message("QuantCore Telegram connectivity test.")
+    result = send_telegram_message("✅ QuantCore 告警通道已就绪")
     console.print_json(data=result)
     if not result["sent"]:
         raise typer.Exit(code=1)

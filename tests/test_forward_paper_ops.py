@@ -1,14 +1,22 @@
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
 from unittest.mock import Mock, call
+from xml.etree import ElementTree
 
 import ccxt
 import pandas as pd
 import pytest
 
-from quantcore.analytics.metrics import append_trial_registry, oos_trial_summary
+from quantcore.analytics.metrics import append_trial_registry, configuration_hash, oos_trial_details, oos_trial_summary
 from quantcore.data.bingx_feed import BingXFeed
 from quantcore.data.store import ParquetStore
 from quantcore.ops import live_runner
 from quantcore.ops.state_db import StateDB
+from quantcore.research.tier_comparison import write_reproducibility_manifest
 
 
 def test_read_only_account_report_uses_mock_clients(monkeypatch):
@@ -93,9 +101,11 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     monkeypatch.setattr(live_runner.ParquetStore, "load_ohlcv", price_frame)
     from quantcore.strategies.mean_reversion import PortfolioAllocator
 
-    monkeypatch.setattr(PortfolioAllocator, "compute_targets", lambda self, history, ts: {
-        next(iter(history)): 0.30,
-    })
+    def targets(self, history, ts):
+        first, second, *_ = history
+        return {first: 0.16, second: 0.30}
+
+    monkeypatch.setattr(PortfolioAllocator, "compute_targets", targets)
     opts = dict(
         tier_id="all", db_path=tmp_path / "paper.db", data_path=tmp_path / "data",
         report_path=tmp_path / "report.md",
@@ -103,10 +113,18 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     first = live_runner.run_paper_update(**opts, now_utc=start + live_runner.BAR)
     assert [t["bars_processed"] for t in first["tiers"].values()] == [1, 1]
     assert all(t["daily_change_pct"] == 0.0 and t["drawdown_pct"] == 0.0 for t in first["tiers"].values())
+    assert all(t["positions"] == [] and t["new_fills"] == [] for t in first["tiers"].values())
     available["end"] = start + 4 * live_runner.BAR  # The final candle is still open.
-    monkeypatch.setattr(cli, "run_paper_update", lambda tier_id: live_runner.run_paper_update(
-        **(opts | {"tier_id": tier_id}), now_utc=start + 4 * live_runner.BAR,
-    ))
+    updates = []
+
+    def run_update(tier_id):
+        summary = live_runner.run_paper_update(
+            **(opts | {"tier_id": tier_id}), now_utc=start + 4 * live_runner.BAR,
+        )
+        updates.append(summary)
+        return summary
+
+    monkeypatch.setattr(cli, "run_paper_update", run_update)
     send = Mock(return_value={"sent": True})
     monkeypatch.setattr(cli, "send_telegram_message", send)
     command = ["paper-step", "--tier", "all", "--notify"]
@@ -116,11 +134,22 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     assert second.output.count('"bars_processed": 3') == 2
     send.assert_called_once()
     alert = send.call_args.args[0]
-    assert all(tier in alert for tier in live_runner.PAPER_TIERS)
-    assert all(field in alert for field in ("Equity", "UTC day", "Gross", "Net", "Drawdown", "Circuit breaker"))
+    assert all(label in alert for label in ("【主策略｜1.2x 多空永续】", "【对照｜Top-4 纯现货】"))
+    for account in updates[0]["tiers"].values():
+        assert account["initial_equity_usd"] == 1000
+        assert account["total_pnl_usd"] == pytest.approx(account["equity_usd"] - 1000)
+        assert account["total_return_pct"] == pytest.approx(account["total_pnl_usd"] / 10, abs=0.001)
+        positions = account["positions"]
+        assert len(positions) == 2
+        assert all(set(p) == {"symbol", "weight", "qty"} and p["qty"] for p in positions)
+        assert positions == sorted(positions, key=lambda p: abs(p["weight"]), reverse=True)
+        assert account["new_fills"] and account["total_fills_for_tier"] == len(account["new_fills"])
+        assert all(set(f) == {"symbol", "side", "qty", "fill_price"} for f in account["new_fills"])
     third = runner.invoke(cli.app, command)
     assert third.exit_code == 0, third.exception
     assert third.output.count('"bars_processed": 0') == 2
+    assert all(account["new_fills"] == [] for account in updates[1]["tiers"].values())
+    assert all(account["positions"] for account in updates[1]["tiers"].values())
     send.assert_called_once()
     exchange.create_order.assert_not_called()
     with_report = opts["report_path"].read_text(encoding="utf-8")
@@ -181,13 +210,21 @@ def test_oos_registry_counts_unique_configurations_across_runs(tmp_path):
     counts, sharpes = oos_trial_summary("2025-06-08", "2026-11-28", registry)
     assert counts == {"trials_raw": 3, "trials_dedup": 2, "dsr_n_trials": 2}
     assert sharpes == [0.6, 0.5]
+    assert oos_trial_details("2025-06-08", "2026-11-28", registry) == (
+        counts,
+        sharpes,
+        sorted(configuration_hash({**base, "cost_mult": cost}) for cost in (1.0, 2.0)),
+    )
 
 
-def test_funding_checks_an_older_page_after_a_short_page(tmp_path, monkeypatch):
+@pytest.mark.parametrize("backoff", [None, 0.0])
+def test_funding_checks_an_older_page_after_a_short_page(tmp_path, monkeypatch, backoff):
     feed = BingXFeed(ParquetStore(tmp_path))
     feed.exchange = Mock()
     feed._markets_loaded = True
-    monkeypatch.setattr("quantcore.data.bingx_feed.time.sleep", lambda _: None)
+    events = Mock()
+    monkeypatch.setattr("quantcore.data.bingx_feed.time", Mock(monotonic=lambda: 100.0, sleep=events.sleep))
+    events.attach_mock(feed.exchange.fetch_funding_rate_history, "fetch")
     start = pd.Timestamp("2025-06-01", tz="UTC")
     earlier = int(start.timestamp() * 1000)
     later = earlier + 28_800_000
@@ -196,12 +233,94 @@ def test_funding_checks_an_older_page_after_a_short_page(tmp_path, monkeypatch):
         [],
         [{"timestamp": earlier, "fundingRate": 0.0001}],
     ]
-    result = feed.sync_funding_history("BTC/USDT:USDT", "2025-06-01", limit_per_call=100)
+    options = {} if backoff is None else {"probe_backoff_seconds": backoff}
+    result = feed.sync_funding_history("BTC/USDT:USDT", "2025-06-01", limit_per_call=100, **options)
     assert result["stop_reason"] == "reached_start"
     assert result["fetched_rows"] == 2
     assert feed.exchange.fetch_funding_rate_history.call_args_list[-1].kwargs["params"] == {
         "endTime": later - 1,
     }
+    assert [event for event in events.mock_calls if event == call.sleep(0.5)] == (
+        [call.sleep(0.5), call.sleep(0.5)] if backoff is None else []
+    )
+    if backoff is None:
+        probe = call.fetch("BTC/USDT:USDT", limit=100, params={"endTime": later - 1})
+        assert events.mock_calls[1:] == [
+            call.sleep(1.05), call.sleep(0.5), probe, call.sleep(1.05), call.sleep(0.5), probe,
+        ]
+
+
+def test_paper_job_logs_busy_lock_and_skips_process(tmp_path, monkeypatch):
+    pytest.importorskip("msvcrt")
+    from quantcore.ops import paper_job
+
+    monkeypatch.chdir(tmp_path)
+    log = tmp_path / "logs" / "paper-update.log"
+    log.parent.mkdir()
+    log.write_text("earlier event\n", encoding="utf-8")
+    lock = Mock(side_effect=OSError("synthetic lock conflict"))
+    popen = Mock()
+    monkeypatch.setattr(paper_job.msvcrt, "locking", lock)
+    monkeypatch.setattr(paper_job.subprocess, "Popen", popen)
+
+    assert paper_job.main() == 0
+    lock.assert_called_once()
+    popen.assert_not_called()
+    assert re.fullmatch(
+        r"earlier event\n\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00\] "
+        r"Skipped: lock busy \(another paper update is running\)\n",
+        log.read_text(encoding="utf-8"),
+    )
+
+
+def test_reproducibility_manifest_contains_counts_hashes_and_funding_metadata(tmp_path):
+    store = ParquetStore(tmp_path / "data")
+    btc = "BTC/USDT:USDT"
+    eth = "ETH/USDT:USDT"
+    store.save_funding("bingx", btc, pd.DataFrame({
+        "timestamp": pd.date_range("2025-06-08", periods=2, freq="8h", tz="UTC"),
+        "funding_rate": [0.00123, 0.00456],
+    }))
+    paths = {symbol: store.funding_path("bingx", symbol) for symbol in (btc, eth)}
+    report = tmp_path / "reports" / "reproducibility_manifest.json"
+    hashes = [configuration_hash({"cost_mult": cost}) for cost in (1, 2)]
+    result = write_reproducibility_manifest(
+        report, {"trials_raw": 3, "trials_dedup": 2, "dsr_n_trials": 2},
+        [*hashes, hashes[0]], paths,
+    )
+    assert json.loads(report.read_text(encoding="utf-8")) == result == {
+        "trials_raw": 3,
+        "trials_dedup": 2,
+        "config_hashes": sorted(hashes),
+        "funding": {
+            btc: {"rows": 2, "sha256": hashlib.sha256(paths[btc].read_bytes()).hexdigest()},
+            eth: {"rows": 0, "sha256": None},
+        },
+    }
+
+
+def test_register_4h_task_dry_run_prints_silent_wscript_action():
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        pytest.skip("Windows PowerShell is required for the scheduler script")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "register_4h_task.ps1"
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True, text=True, check=True,
+    )
+    header, xml = result.stdout.split("\n", 1)
+    assert header.startswith("Dry run. schtasks.exe /Create /F")
+    task = ElementTree.fromstring(xml)
+    ns = {"task": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    assert task.findtext(".//task:Exec/task:Command", namespaces=ns) == "wscript.exe"
+    assert task.findtext(".//task:Exec/task:Arguments", namespaces=ns) == (
+        f'//B //Nologo "{script.with_name("run_paper_silent.vbs")}"'
+    )
+    assert task.findtext(".//task:TimeTrigger/task:Repetition/task:Interval", namespaces=ns) == "PT4H"
+    boundary = task.findtext(".//task:TimeTrigger/task:StartBoundary", namespaces=ns)
+    assert re.search(r"T(?:00|04|08|12|16|20):05:00Z$", boundary)
+    assert task.find(".//task:LogonTrigger", ns) is not None
+    assert task.findtext(".//task:MultipleInstancesPolicy", namespaces=ns) == "IgnoreNew"
 
 
 def test_paper_commit_rolls_back_fill_when_snapshot_transaction_fails(tmp_path):

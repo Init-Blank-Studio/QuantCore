@@ -301,7 +301,7 @@ class StateDB:
     def paper_report_rows(self, run_id: str) -> dict:
         snaps = self.conn.execute(
             """SELECT timestamp, equity_usd, cash_usd, gross_exposure, net_exposure,
-                      drawdown_pct, halted, positions_json
+                      drawdown_pct, halted, positions_json, weights_json
                FROM snapshots WHERE run_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1""",
             (run_id,),
         )
@@ -318,7 +318,11 @@ class StateDB:
                WHERE o.run_id = ?""",
             (run_id,),
         ).fetchone()
-        return {"snapshot": snapshot, "fills": fills, "total_fills": count, "avg_shortfall_bps": avg_shortfall}
+        return {
+            "snapshot": snapshot[:-1] if snapshot else None,
+            "weights": json.loads(snapshot[-1]) if snapshot else {},
+            "fills": fills, "total_fills": count, "avg_shortfall_bps": avg_shortfall,
+        }
 
     def verify_paper_registration(self, run_id: str, fingerprint: str) -> None:
         with self.conn:

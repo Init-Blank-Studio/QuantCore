@@ -143,12 +143,16 @@ class BingXFeed:
             combined = new_df
         return self.store.save_ohlcv("bingx", symbol, timeframe, combined)
 
-    def _fetch_funding_page(self, symbol: str, limit: int, end: int | None) -> list[dict]:
+    def _fetch_funding_page(
+        self, symbol: str, limit: int, end: int | None, *, probe_backoff_seconds: float = 0.0,
+    ) -> list[dict]:
         params = {} if end is None else {"endTime": end}
         for attempt in range(4):
             delay = 1.05 - (time.monotonic() - self._last_funding_request)
             if delay > 0:
                 time.sleep(delay)
+            if attempt == 0 and probe_backoff_seconds > 0:
+                time.sleep(probe_backoff_seconds)
             self._last_funding_request = time.monotonic()
             try:
                 return self.exchange.fetch_funding_rate_history(symbol, limit=limit, params=params)
@@ -199,6 +203,8 @@ class BingXFeed:
         symbol: str,
         start_utc: str = "2023-07-01",
         limit_per_call: int = 1000,
+        *,
+        probe_backoff_seconds: float = 0.5,
     ) -> dict:
         """Fetch settled rates backwards, keeping observable fetch and cache coverage distinct."""
         start_ms = int(pd.to_datetime(start_utc, utc=True).timestamp() * 1000)
@@ -209,8 +215,11 @@ class BingXFeed:
             self.ensure_markets()
             last_page_short = False
             for _ in range(80):
-                for _ in range(3):
-                    batch = self._fetch_funding_page(symbol, limit_per_call, end_cursor)
+                for attempt in range(3):
+                    batch = self._fetch_funding_page(
+                        symbol, limit_per_call, end_cursor,
+                        probe_backoff_seconds=probe_backoff_seconds if attempt or last_page_short else 0.0,
+                    )
                     page = self._funding_page_rates(batch, end_cursor)
                     if page:
                         break

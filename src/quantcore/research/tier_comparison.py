@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+import pyarrow.parquet as pq
 import yaml
 
 from quantcore.analytics.metrics import (
     append_trial_registry,
     compute_metrics,
     deflated_sharpe_ratio,
-    oos_trial_summary,
+    oos_trial_details,
 )
 from quantcore.core.types import RiskConfig, VenueCostConfig
 from quantcore.data.bingx_feed import BingXFeed
@@ -348,6 +351,43 @@ def generate_html_tearsheet(
     fig.write_html(str(output_path), include_plotlyjs="cdn")
 
 
+def write_reproducibility_manifest(
+    report_path: Path,
+    trial_counts: dict[str, int],
+    config_hashes: list[str],
+    funding_paths: dict[str, Path],
+) -> dict[str, Any]:
+    """Write a deterministic manifest from explicit local inputs."""
+    funding = {}
+    for symbol, path in sorted(funding_paths.items()):
+        try:
+            source = path.open("rb")
+        except FileNotFoundError:
+            funding[symbol] = {"rows": 0, "sha256": None}
+            continue
+        with source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            source.seek(0)
+            rows = pq.read_metadata(source).num_rows
+        funding[symbol] = {"rows": rows, "sha256": digest}
+
+    manifest = {
+        "trials_raw": trial_counts["trials_raw"],
+        "trials_dedup": trial_counts["trials_dedup"],
+        "config_hashes": sorted(set(config_hashes)),
+        "funding": funding,
+    }
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=report_path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(json.dumps(manifest, indent=2) + "\n")
+    try:
+        temporary.replace(report_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return manifest
+
+
 def run_tier_comparison(
     universe_path: Path = Path("configs/universe.yaml"),
     start_download: str = "2023-01-01",
@@ -494,7 +534,7 @@ def run_tier_comparison(
                     )
         rows_out.append(tier_entry)
 
-    counts, all_oos_sharpes = oos_trial_summary(oos_start, oos_end, registry_path)
+    counts, all_oos_sharpes, config_hashes = oos_trial_details(oos_start, oos_end, registry_path)
     n_trials = counts["dsr_n_trials"]
     for entry in rows_out:
         drets = oos_daily_returns_by_id.get(entry["id"], [])
@@ -586,6 +626,10 @@ def run_tier_comparison(
         "交互式净值与回撤图表已生成：`reports/tier_comparison.html`。",
     ]
     (report_dir / "tier_comparison.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    write_reproducibility_manifest(
+        report_dir / "reproducibility_manifest.json", counts, config_hashes,
+        {symbol: store.funding_path("bingx", symbol) for symbol in top12_swap},
+    )
     return report
 
 

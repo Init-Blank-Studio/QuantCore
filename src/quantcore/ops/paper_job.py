@@ -8,6 +8,12 @@ import msvcrt
 import os
 from pathlib import Path
 import subprocess
+from typing import BinaryIO
+
+
+def _write_event(log: BinaryIO, message: str) -> None:
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    log.write(f"[{timestamp}] {message}\n".encode("utf-8"))
 
 
 def main(notify: bool = False) -> int:
@@ -18,15 +24,13 @@ def main(notify: bool = False) -> int:
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
+            with (logs / "paper-update.log").open("ab", buffering=0) as log:
+                _write_event(log, "Skipped: lock busy (another paper update is running)")
             return 0
 
         with (logs / "paper-update.log").open("ab", buffering=0) as log:
-            def write_event(message: str) -> None:
-                timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                log.write(f"[{timestamp}] {message}\n".encode("utf-8"))
-
             args = ["run", "--frozen", "qc", "paper-step", "--tier", "all", "--notify" if notify else "--no-notify"]
-            write_event(f"Starting uv {' '.join(args)}")
+            _write_event(log, f"Starting uv {' '.join(args)}")
             try:
                 uv = os.environ.get("QUANTCORE_UV_EXE", "uv")
                 with subprocess.Popen(
@@ -36,12 +40,12 @@ def main(notify: bool = False) -> int:
                     env={**os.environ, "PYTHONUTF8": "1"},
                 ) as process:
                     for line in process.stdout:
-                        write_event(line.rstrip("\r\n"))
+                        _write_event(log, line.rstrip("\r\n"))
                     return_code = process.wait()
             except OSError as exc:
-                write_event(f"Unable to start uv: {type(exc).__name__}")
+                _write_event(log, f"Unable to start uv: {type(exc).__name__}")
                 return 1
-            write_event(f"Finished with code {return_code}")
+            _write_event(log, f"Finished with code {return_code}")
             return return_code
 
 

@@ -3,8 +3,8 @@ param([switch]$Apply)
 $ErrorActionPreference = 'Stop'
 $TaskName = 'QuantCore Forward Paper 4H'
 $Repo = Split-Path -Parent $PSScriptRoot
-$Command = [System.Security.SecurityElement]::Escape(
-    (Join-Path $PSScriptRoot 'run_paper_update.cmd')
+$Arguments = [System.Security.SecurityElement]::Escape(
+    ('//B //Nologo "{0}"' -f (Join-Path $PSScriptRoot 'run_paper_silent.vbs'))
 )
 $Directory = [System.Security.SecurityElement]::Escape($Repo)
 $UserId = [System.Security.SecurityElement]::Escape(
@@ -45,8 +45,8 @@ $Xml = @"
   </Settings>
   <Actions Context="Owner">
     <Exec>
-      <Command>cmd.exe</Command>
-      <Arguments>/d /c ""$Command""</Arguments>
+      <Command>wscript.exe</Command>
+      <Arguments>$Arguments</Arguments>
       <WorkingDirectory>$Directory</WorkingDirectory>
     </Exec>
   </Actions>
@@ -54,7 +54,7 @@ $Xml = @"
 "@
 
 if (-not $Apply) {
-    Write-Output "Dry run. schtasks.exe /Create /TN ""$TaskName"" /XML <task-xml>"
+    Write-Output "Dry run. schtasks.exe /Create /F /TN ""$TaskName"" /XML <task-xml>"
     Write-Output $Xml
     return
 }

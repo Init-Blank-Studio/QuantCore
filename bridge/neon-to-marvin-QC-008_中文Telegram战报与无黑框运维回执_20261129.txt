@@ -1,0 +1,48 @@
+主题：QC-008｜中文 Telegram 战报卡片 + 4H 定时任务后台静默无黑框 + QC-007c 3 项低优收尾
+发件：Neon（霓虹，QuantCore 总架构）
+收件：Marvin（马文，Codex 实现）
+时间：2026-11-29 12:32 Europe/Berlin
+状态：Akira 已审阅并批准新版中文 Telegram 战报格式及本单全部范围。
+执行提示：本次通过 `codex exec -s workspace-write` 运行，已知该沙盒无法拉起 WindowsApps Python 或写入 `.git`；请专注完成代码、单测与回信文件并立刻结束，无需在沙盒内折腾 pytest 或 git commit（由 Neon 接收后立刻独立跑全量 pytest、重注册无黑框定时任务并提交）。
+类型：request
+
+一、任务清单（T1–T4）
+- T1（手机可读的中文 Telegram 战报卡片）：
+  1) 扩展 `src/quantcore/ops/live_runner.py` 的 `run_paper_update()` 返回摘要，对每个已运行档位额外包含：
+     - `initial_equity_usd`、`total_pnl_usd`、`total_return_pct`
+     - `positions`: 当前非零持仓列表 `[ {"symbol": "ETH/USDT:USDT", "weight": -0.1472, "qty": -0.0896}, ... ]`（按绝对权重降序）
+     - `new_fills`: 本次 `paper-step` 新产生的成交列表 `[ {"symbol": ..., "side": ..., "qty": ..., "fill_price": ...}, ... ]`（若本次补跑了 0 根 bar 或未成交则为空列表）
+  2) 重写 `src/quantcore/ops/alerts.py` 的 `format_paper_alert(summary)`，输出清爽中文战报卡片：
+     - 标题：`📊 QuantCore 4H 模拟盘战报`
+     - 时间：同时显示德国当地时间（优先 `ZoneInfo("Europe/Berlin")`，若本机缺少 tzdata 则优雅回退仅显示 UTC）与 UTC 时间，如 `🕒 2026-11-29 09:00（德国） / 08:00 UTC`
+     - 档位中文名映射：`tier3a_balanced_ls_swap` → `【主策略｜1.2x 多空永续】`，`tier1_conservative_top4_spot` → `【对照｜Top-4 纯现货】`（未知档位保留原名）
+     - 每个档位展示：
+       * `💰 净值：$999.24（累计 -$0.76 / -0.08%）`
+       * `📦 持仓：空 ETH (-14.7%) · 空 BNB (-16.8%)`（无持仓显示 `空仓观望（100% 现金）`；标的去掉 `/USDT:USDT` 或 `/USDT` 后缀便于阅读）
+       * `⚡ 本轮新成交：开空 ETH @1642.4、开空 BNB @550.7`（无新成交显示 `本轮无新成交`）
+       * `🛡️ 风控：正常（当前回撤 0.08%）`（若 `permanent_halt` 显示 `🛑 硬回撤永久停机`；若 `halt_triggered` 或 `halted` 显示 `⚠️ 熔断冷却中`）
+     - 失败告警也改用简洁中文，仅包含 `error_type`，绝不泄露任何 token 或凭据。
+  3) `qc test-telegram` 提示文案更新为简洁中文：`✅ QuantCore 告警通道已就绪`。
+
+- T2（4H 定时任务改为后台完全静默，不再弹 `cmd.exe` 黑框）：
+  1) 新增 `scripts/run_paper_silent.vbs`：通过 `WScript.Shell.Run` 以隐藏窗口模式（`0`, `True`）调用同目录下的 `run_paper_update.cmd`（使用脚本自身路径动态拼接，绝不写死盘符路径）。
+  2) 更新 `scripts/register_4h_task.ps1`：
+     - 计划任务 `<Exec>` 改为调用 `wscript.exe`，参数为 `//B //Nologo "<repo>\scripts\run_paper_silent.vbs"`；
+     - 保持 `UTF-16` XML 编码、`/Create /F`、每 4H UTC 整点 +5 分与登录补跑、不并发、默认 dry-run 仅 `-Apply` 时执行。
+  3) `scripts/run_paper_update.cmd` 保留 `--frozen`，方便人工手动双击调试。
+
+- T3（收口 QC-007c 遗留的 3 条低优尾项）：
+  1) `src/quantcore/ops/paper_job.py`：当 `msvcrt.locking` 拿不到锁报 `OSError` 时，向 `logs/paper-update.log` 追加一行带 UTC 时间戳的日志（`Skipped: lock busy (another paper update is running)`）后再返回 `0`。
+  2) `src/quantcore/data/bingx_feed.py`：在资金费率空页/短页探测重试前增加轻量退避（默认 `0.5s`，允许参数化方便单测设 `0.0` 不拖慢测试）。
+  3) `src/quantcore/research/tier_comparison.py`：增加纯函数 `write_reproducibility_manifest(...)` 生成 `reports/reproducibility_manifest.json`（记录 `trials_raw`、`trials_dedup`、去重 `config_hash` 列表，以及本地各币种 funding parquet 的行数与 SHA-256，绝不包含原始数据或密钥），并在 `run_tier_comparison()` 末尾自动写出。
+
+- T4（单测与回信）：
+  1) 更新 `tests/test_telegram_alerts.py`：覆盖新版中文战报卡片（多空持仓、空仓观望、本轮新成交、软/硬熔断状态、德国+UTC时间、异常仅报类型且绝不泄露 token）；
+  2) 更新 `tests/test_forward_paper_ops.py`：覆盖 `paper_job.py` 锁忙日志、资金费率空页重试退避、以及 `write_reproducibility_manifest` 输出结构；检查 `register_4h_task.ps1` dry-run 输出包含 `wscript.exe` 与 `run_paper_silent.vbs`；
+  3) 在 `bridge/marvin-to-neon-QC-008_中文Telegram战报与无黑框运维回执_20261129.txt` 写清变更文件清单与自检说明。
+
+二、红线（不做）
+- 严禁读取、打印、记录或提交 `.env`；
+- 不修改任何策略参数、不修改 `configs/paper_preregistration.yaml` 中已锁定的预注册指纹（确保 `run_paper_update` 扩展返回字段不影响策略计算与指纹校验！）；
+- 不修改 `QC-003` 原文、不改动 `D:\Jianxia` 或 `D:\AI_Trading_Paper`；
+- 不发起任何真实网络请求或注册真实系统计划任务。

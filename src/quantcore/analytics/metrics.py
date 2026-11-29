@@ -135,6 +135,13 @@ def configuration_hash(config: dict[str, Any]) -> str:
 def oos_trial_summary(
     start_utc: str, end_utc: str, registry_path: Path = Path("experiments/trials.jsonl"),
 ) -> tuple[dict[str, int], list[float]]:
+    counts, sharpes, _ = oos_trial_details(start_utc, end_utc, registry_path)
+    return counts, sharpes
+
+
+def oos_trial_details(
+    start_utc: str, end_utc: str, registry_path: Path,
+) -> tuple[dict[str, int], list[float], list[str]]:
     """Count distinct configurations in this OOS window, retaining the latest score for each."""
     window = (pd.to_datetime(start_utc, utc=True).date(), pd.to_datetime(end_utc, utc=True).date())
     raw = 0
@@ -163,7 +170,9 @@ def oos_trial_summary(
                 )
                 distinct[identity] = metrics.get("sharpe")
     sharpes = [float(score) for score in distinct.values() if score is not None and math.isfinite(score)]
-    return {"trials_raw": raw, "trials_dedup": len(distinct), "dsr_n_trials": len(sharpes)}, sharpes
+    counts = {"trials_raw": raw, "trials_dedup": len(distinct), "dsr_n_trials": len(sharpes)}
+    config_hashes = sorted(identity[1] for identity in distinct if identity[0] == "hash")
+    return counts, sharpes, config_hashes
 
 
 def append_trial_registry(

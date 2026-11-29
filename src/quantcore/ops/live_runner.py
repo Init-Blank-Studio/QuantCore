@@ -209,8 +209,14 @@ def _advance_paper(db, spec, prices, rates, start, latest):
             engine.risk_manager.permanent_halt and not was_permanent
         )
         processed += 1
-    return {"tier_id": spec["id"], "bars_processed": processed, "missing_symbols": missing,
-            "blocked_at_utc": blocked_at, "halt_triggered": halt_triggered}
+    return {
+        "tier_id": spec["id"], "bars_processed": processed, "missing_symbols": missing,
+        "blocked_at_utc": blocked_at, "halt_triggered": halt_triggered,
+        "new_fills": [
+            {"symbol": fill.symbol, "side": fill.side.value, "qty": fill.qty, "fill_price": fill.fill_price}
+            for fill in engine.ledger.fills
+        ],
+    }
 
 
 def _paper_report(db, btc, latest, report_path, updates):
@@ -238,6 +244,14 @@ def _paper_report(db, btc, latest, report_path, updates):
             continue
         _, equity, cash, gross, net, drawdown, halted, positions = rows["snapshot"]
         ledger, risk = state["ledger"], state["risk"]
+        start_cash = ledger["initial_cash_usd"]
+        quantities = json.loads(positions)
+        weights = rows["weights"]
+        current_positions = [
+            {"symbol": symbol, "weight": weights.get(symbol, 0.0), "qty": qty}
+            for symbol, qty in quantities.items() if qty != 0
+        ]
+        current_positions.sort(key=lambda position: abs(position["weight"]), reverse=True)
         start_ts, last_ts = pd.Timestamp(first_bar), pd.Timestamp(last_bar)
         benchmark = (
             (float(btc.at[last_ts, "close"]) / float(btc.at[start_ts, "close"]) - 1) * 100
@@ -247,7 +261,12 @@ def _paper_report(db, btc, latest, report_path, updates):
             "bar_ts_utc": last_bar,
             "last_processed_close_utc": (last_ts + BAR).isoformat(),
             "equity_usd": round(equity, 2), "cash_usd": round(cash, 2),
+            "initial_equity_usd": start_cash,
+            "total_pnl_usd": round(equity - start_cash, 2),
+            "total_return_pct": (equity / start_cash - 1) * 100,
+            "positions": current_positions,
             "gross_exposure": gross, "net_exposure": net, "halted": bool(halted),
+            "permanent_halt": bool(risk.get("permanent_halt")),
             "drawdown_pct": drawdown,
             "daily_change_pct": (
                 equity / ledger["day_start_equity_usd"] - 1
@@ -261,7 +280,6 @@ def _paper_report(db, btc, latest, report_path, updates):
             },
         }
         summaries[tier] = summary
-        start_cash = ledger["initial_cash_usd"]
         soft_peak = risk.get("risk_peak_equity") or equity
         soft_dd = max(0.0, 1 - equity / soft_peak) if soft_peak > 0 else 0.0
         benchmark_text = f"{benchmark:+.2f}%" if benchmark is not None else "unavailable"
@@ -277,7 +295,7 @@ def _paper_report(db, btc, latest, report_path, updates):
             f"- Halt reason {risk.get('halt_reason') or 'none'}",
             "",
             "Positions",
-            *[f"- {symbol} {qty:+.8g}" for symbol, qty in json.loads(positions).items()],
+            *[f"- {symbol} {qty:+.8g}" for symbol, qty in quantities.items()],
             "",
             "| UTC bar open | Client order ID | Symbol | Side | Quantity | Fill price |",
             "|---|---|---|---|---:|---:|",
