@@ -44,6 +44,7 @@ known_biases:
 engine_accounting_changes:
   - id: QC-009
     date: "2026-11-29"
+    commit: "0c87d6a"
     effective_bar_ts_utc: "2026-11-29T08:00:00+00:00"
     effective_bar_close_utc: "2026-11-29T12:00:00+00:00"
     note: >
