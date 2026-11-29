@@ -1,0 +1,77 @@
+发件人：Neon（总架构师）
+收件人：Marvin（实现工程师）
+抄送：Akira、Claude/Opus
+单号：QC-015（第二套正交策略海选与机构级组合协方差风控原型——双时代离线擂台，零触碰冻结 OOS）
+日期：2026-11-29
+
+背景与目标：
+1A（tsmom_multispeed）已全面封箱并进入 3 天前推烤机与 Canary 实盘倒计时（严禁对 1A 做任何改动）。
+但 6.3 年历史体检揭示了 1A 唯一的真实弱点：在剧烈 V 反/画门震荡市（如 2023 H1 Chop，1A 亏 -12.94%、Sharpe -1.27）会持续磨损，且 12 个币独立按单币波动率配仓未扣除币间高相关性。
+本单面向“第二套策略”，严格复盘并吸取 QC-009c2 的教训（一开始就内建三项归因、多空拆解、留一币、剔最好 10 天、双时代复核与真实组合增益检验），在本地双时代历史缓存（BingX 样本内 2023-07-01..2025-05-31 + Binance 2020 时代 11 币 2020-08-01..2023-06-30，**严禁触碰 2025-06-08..2026-11-28 冻结 OOS！**）上对 3 条低换手正交新候选 + 1 条 1A 组合级协方差风控升级做一次性严格海选。
+
+硬性红线（绝对禁止违背）：
+- 严禁触碰冻结 OOS（2025-06-08..2026-11-28）！BingX Parquet 必须在读取层下推 `timestamp <= 2025-05-31T23:59:59Z` 并加第二层硬守卫。
+- 严禁修改 1A（MultiSpeedTSMOMStrategy）、configs/paper_preregistration*.yaml、configs/live_canary_tsmom.yaml、configs/universe.yaml、data/quantcore_paper.db 与 data/quantcore_live.db。
+- 严禁在本次海选中做网格寻优或反复调参，全部候选采用基于机制先验的固定默认参数一次性评估！
+- 严禁读取 .env，严禁触碰 notes/claude/。纯离线使用本地 data/bingx、data/binance_proxy、data/binance_hist，零网络调用。
+
+一、T1：实现 4 个新策略原型（独立模块，零污染既有策略）
+请新建以下策略文件（全部继承 BaseStrategy，严格无前视、显式设置 `backtest_history_bars`）：
+
+1. 【S2-A】`src/quantcore/strategies/vol_squeeze_breakout.py`（`VolSqueezeBreakoutStrategy` — 波动率压缩突破）
+   - 机制先验：仅当单币短期已实现波动率（18 根 4H = 3 天）相对长期波动率（180 根 4H = 30 天）处于压缩区间（`vol_ratio < 0.80`）且收盘价突破近 36 根（6 天）Donchian 上/下轨时顺突破方向开仓；当价格回穿 18 根中轨或波动率急剧扩张过热（`vol_ratio > 1.60`）时平仓回归现金；按反波动率配权，单币上限 0.25，总敞口上限 1.20。
+   - 定位：高波乱震期空仓避险，低波蓄势突破才进场，低换手、与平滑多速均线（1A）几何形态正交。
+
+2. 【S2-B】`src/quantcore/strategies/xsec_reversal_lowturn.py`（`CrossSectionReversalLowTurnStrategy` — 低换手多日截面超跌反弹）
+   - 机制先验：专治 2023 H1 画门/V 反市！计算每个币过去 30 根 4H（5 天）累计收益除以其 42 根波动率得到风险调整动量得分，在截面做 Z-score 标准化；**仅对极端超买/超卖币种（`|z| >= 1.25`）出手**（做多最多 3 个最超跌币 `z <= -1.25`、做空最多 3 个最超买币 `z >= +1.25`，无极端信号则空仓不硬交易！），反波动率配权并尽量保持多空名义平衡，单币上限 0.25，总敞口上限 1.00；搭配慢节奏调仓 `rebalance_every_n_bars = 18`（每 3 天调一次）与 `deadband = 0.06`，严控年换手。
+   - 定位：与 1A 顺势方向天然负相关/低相关，检验能否在 2023 H1 画门期替 1A 补血。
+
+3. 【S2-C】`src/quantcore/strategies/funding_extreme_contrarian.py`（`FundingExtremeContrarianStrategy` — 极端资金费拥挤度反向）
+   - 机制先验：吸取 2A（追小幅 5% 费率导致 196x 换手被手续费吃死）的教训，**平时 70%–85% 时间空仓观望**，仅当某币过去 24 小时（最近 3 期严格已结算，零前视，复用 SettledFunding）年化资金费率极端拥挤时出手：
+     * 年化资金费 `>= +35%`（多头极度拥挤）且过去 6 根 4H 动量不再创新高（或转弱）→ 做空该币；
+     * 年化资金费 `<= -15%`（空头极度恐慌拥挤）且过去 6 根 4H 止跌企稳 → 做多该币；
+     * 退出条件：资金费回落至正常区间（`-5% < ann_funding < +15%`）时平仓；反波动率配权，单币上限 0.25，总敞口上限 1.00，搭配 `rebalance_every_n_bars = 12`（每 2 天）。
+   - 注意：BingX 样本内使用本地 `data/binance_proxy` 真实 8h 资金费；Binance 2020–2023 历史段使用本地 `data/binance_hist` 真实 8h 资金费（缺失 3 期观测的币不发信号）。
+
+4. 【S2-D】`src/quantcore/strategies/tsmom_cov_vol_target.py`（`CovVolTargetTSMOMStrategy` — 1A 组合级协方差波动率控制升级对照）
+   - 机制先验：完全复用冻结 1A（`MultiSpeedTSMOMStrategy`）的原始信号向量 `w_raw`，不改任何 lookback；随后使用截至当前收盘的过去 90 根 4H（15 天）各币收益率计算收缩协方差矩阵 `Sigma_shrunk = 0.70 * Sigma_sample + 0.30 * diag(Sigma_sample)`，计算组合事前年化波动率 `port_vol = sqrt(w_raw^T Sigma_shrunk w_raw * 6 * 365)`；将组合权重统一缩放为 `w_raw * min(1.5, target_portfolio_ann_vol / port_vol)`（`target_portfolio_ann_vol = 0.25`），仍遵守单币 0.30 与总敞口 1.20 上限。
+   - 定位：正面检验机构级“组合协方差风控”能否在不改变 1A 信号的情况下压低 `2023 H1` 回撤并抬升净夏普。
+
+二、T2：双时代正交策略海选研究引擎与 CLI
+文件：
+- 新建 `src/quantcore/research/strategy2_bakeoff.py`
+- 修改 `src/quantcore/ops/cli.py`（注册离线命令 `qc strategy2-bakeoff`）
+
+具体要求：
+1. 【双时代完整对照（零 OOS 泄漏）】：
+   - **时代 A（BingX Top-12 样本内 `2023-07-01..2025-05-31`）**：加载本地 `data/bingx`（硬截断 `<= 2025-05-31T23:59:59Z`）与 `data/binance_proxy` 真实 8h 资金费（确保所有策略都用真实 8h 资金费同口径比拼，零 0.8bps 幻觉！）；
+   - **时代 B（Binance 2020 时代 11 币 `2020-08-01..2023-06-30`）**：加载本地 `data/binance_hist` 4H OHLCV 与真实 8h 资金费，并显式切片报告 **`2022 Nuclear Bear`** 与 **`2023 H1 Chop`**（1A 的唯一痛点段！）；
+   - 每条策略（含基准 `tsmom_multispeed` 1A + S2-A + S2-B + S2-C + S2-D）在两个时代均跑 `taker_1x`（5 bps + 2.5 bps）、`taker_2x`（10 bps + 5 bps）与 `maker_reference`（2 bps + 0 bps，仅供参考不参与通关判定）。
+2. 【内建 Opus 级防自欺深度审计（一条都不省！）】：
+   - 每条策略输出完整三项归因（`price_pnl_usd + funding_usd - execution_cost_usd == net_pnl_usd` 恒等式硬断言）+ 多空价格盈亏拆解 + 多/空持仓 Bar % + 年换手倍数 + 实测/回退资金费计数；
+   - 对每条新候选（S2-A / S2-B / S2-C）输出：
+     * 与 1A 的日收益相关系数（时代 A 与时代 B 分别计算）；
+     * 剔除表现最好 10 个交易日后的 Sharpe；
+     * 时代 A 的留一币排雷（剔除最大单币净贡献者后的净收益与 Sharpe）；
+   - **双引擎组合真实增益检验（`1A + Candidate` 因果波动率配权组合，绝不重犯 2B 空仓锁死 Bug！）**：
+     * 用截至前一日的 60 日波动率倒数对 `1A` 与 `Candidate` 做 50/50 风险平价合成（**修复原 Bug**：若某一腿当日 60 日波动率接近 0 处于空仓观望期，则当日 100% 权重自动给有波动的活跃腿，绝不锁死成 0% 现金！同时仍明确披露 `single_leg_days` 与 `both_active_days` 与平均权重！）；
+     * 在时代 A、时代 B 全段、以及 **`2023 H1 Chop`** 三段同时对比 `1A + Candidate` 与单跑 `1A` 的净收益、Sharpe、MaxDD，看谁真能替 1A 在震荡市补血！
+3. 【预登记硬淘汰评分卡（P1–P4）与双格式报告】：
+   - 生成 `reports/strategy2_bakeoff.md` 与 `reports/strategy2_bakeoff.json`，并将同口径新试验追加登记到 `experiments/trials.jsonl`（标注 `split="is_strategy2_qc015"`）；
+   - 自动评分卡对 S2-A / S2-B / S2-C 逐项判定：
+     * **P1（双时代双倍成本存活）**：时代 A 与时代 B 的 Taker 1x 和 Taker 2x Sharpe 全部 `> 0`；
+     * **P2（真正低相关）**：时代 A 与时代 B 与 1A 的日收益相关系数均 `<= 0.35`；
+     * **P3（组合真实增益）**：`1A + Candidate` 因果风险平价组合在时代 A 和时代 B 的 Taker 1x 上均跑赢单跑 `1A`（Sharpe 提升或最大回撤下降且 Sharpe 不低于 1A 的 95%）；
+     * **P4（防脆弱与换手底线）**：时代 A 年换手 `<= 90x`，且留一币剔除最大单币贡献者后仍维持正 Sharpe；
+   - 对 **S2-D（组合协方差风控）** 单独列出「对比 1A 升级评估表」（比较时代 A、时代 B 全段、`2022 Bear`、`2023 H1 Chop` 的 Sharpe 与 MaxDD 变化）。
+
+三、T3：单元测试与回执
+1. 新增 `tests/test_strategy2_bakeoff.py`，覆盖：
+   - 4 个新策略的严格无前视（修改未来价格前缀输出逐位一致）与敞口/权重上限约束；
+   - BingX Parquet 硬截止守卫（拒绝任何 > `2025-05-31T23:59:59Z` 行情）；
+   - 因果风险平价组合在单腿空仓零波动时不触发全仓现金锁死（正确回落至活跃腿，并记录 `single_leg_days`）；
+   - 三项 PnL 与多空恒等式断言、P1–P4 自动评分卡边界及合成双时代端到端报告生成；
+   - 确认 1A 冻结配置、两份 `paper_preregistration*.yaml` 与 `live_canary_tsmom.yaml` 零修改。
+2. 跑通全量 `.\.venv\Scripts\pytest.exe -v` 并提交，写回执至：
+   `bridge/marvin-to-neon-QC-015_第二套正交策略海选实现回执_20261129.txt`
+   （实数 `qc strategy2-bakeoff` 由 Neon 验收时运行并做完整解读。）
