@@ -17,6 +17,7 @@ from quantcore.ops.live_runner import check_bingx_account_readonly, run_paper_up
 from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
 from quantcore.research.strategy_bakeoff import run_strategy_bakeoff
+from quantcore.research.strategy2_bakeoff import run_strategy2_bakeoff
 from quantcore.research.live_readiness_1a import run_live_readiness_1a
 from quantcore.research.small_capital_1a import run_small_capital_1a
 from quantcore.research.tier_comparison import run_tier_comparison
@@ -67,6 +68,15 @@ def cmd_strategy_bakeoff(
     console.print("[bold green]QC-009 reports written[/bold green]")
     console.print(str(workspace_root / "reports/strategy_bakeoff.md"))
     console.print(str(workspace_root / "reports/strategy_bakeoff.json"))
+
+
+@app.command("strategy2-bakeoff")
+def cmd_strategy2_bakeoff(workspace_root: Path = Path(".")) -> None:
+    """Run the fixed QC-015 comparison using only bounded local Parquet caches."""
+    report = run_strategy2_bakeoff(workspace_root)
+    console.print_json(data=report["scorecard"])
+    for extension in ("md", "json"):
+        console.print(str(workspace_root / f"reports/strategy2_bakeoff.{extension}"))
 
 
 @app.command("validate-1a")
