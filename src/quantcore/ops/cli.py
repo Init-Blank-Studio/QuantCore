@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
@@ -126,9 +127,20 @@ def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap", notify: bool = False) 
         raise typer.Exit(code=2)
 
 
+def _canary_console_text(chinese: str, fallback: str) -> str:
+    try:
+        chinese.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except UnicodeEncodeError:
+        return fallback
+    return chinese
+
+
 def _canary_request(action, live, confirm_live, notify=False, **params):
     if live and not confirm_live:
-        console.print("拒绝实盘：需要同时传入 --live 和 --i-confirm-live-orders", style="bold red")
+        console.print(_canary_console_text(
+            "拒绝实盘：需要同时传入 --live 和 --i-confirm-live-orders",
+            "Live orders refused. Pass both --live and --i-confirm-live-orders.",
+        ), style="bold red")
         raise typer.Exit(code=2)
     try:
         result = action(live=live, confirm_live=confirm_live, **params)
@@ -136,11 +148,13 @@ def _canary_request(action, live, confirm_live, notify=False, **params):
         error = bingx_error_summary(exc)
         console.print_json(data=error)
         if notify:
-            send_telegram_message(format_live_canary_alert({"dry_run": not live, **error}), env_path=None)
+            send_telegram_message(format_live_canary_alert({"dry_run": not live, **error}))
         raise typer.Exit(code=1) from None
     console.print_json(data=result)
-    if notify and (result.get("bars_processed") or result.get("recovered_interrupted_batch")):
-        console.print_json(data=send_telegram_message(format_live_canary_alert(result), env_path=None))
+    if notify and any(result.get(key) for key in (
+        "bars_processed", "recovered_interrupted_batch", "capital_floor_triggered", "emergency",
+    )):
+        console.print_json(data=send_telegram_message(format_live_canary_alert(result)))
     if result.get("flatten_complete") is False:
         raise typer.Exit(code=2)
 
@@ -149,7 +163,12 @@ def _canary_request(action, live, confirm_live, notify=False, **params):
 def cmd_live_step(
     live: bool = False,
     confirm_live: bool = typer.Option(False, "--i-confirm-live-orders"),
-    preflight_only: bool = False,
+    preflight_only: bool = typer.Option(
+        False, help=_canary_console_text(
+            "不下单，实盘模式下会核验并设置单向持仓、全仓与 2x 杠杆。",
+            "Places no orders. In live mode, verifies and sets one-way positions, cross margin, and 2x leverage.",
+        ),
+    ),
     notify: bool = False,
 ) -> None:
     """Advance the latest closed Canary 4H bar with explicit live-order confirmation."""
@@ -160,9 +179,10 @@ def cmd_live_step(
 def cmd_emergency_flatten(
     live: bool = False,
     confirm_live: bool = typer.Option(False, "--i-confirm-live-orders"),
+    notify: bool = False,
 ) -> None:
     """Flatten the Canary using reduce-only orders in explicitly armed live mode."""
-    _canary_request(emergency_flatten_canary, live, confirm_live)
+    _canary_request(emergency_flatten_canary, live, confirm_live, notify)
 
 
 @app.command("clear-hard-halt")

@@ -24,6 +24,7 @@ from quantcore.engine.runner import PortfolioEngine
 from quantcore.execution.base import ReconciliationError
 from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
 from quantcore.ops.state_db import StateDB
+from quantcore.risk.manager import RiskManager
 from quantcore.research.tier_comparison import build_paper_tier_specs, tier_configuration
 from quantcore.research.validate_1a import FINGERPRINT
 from quantcore.analytics.metrics import configuration_hash
@@ -34,6 +35,8 @@ UNIVERSE = Path("configs/universe.yaml")
 PAPER_DB = Path("data/quantcore_paper.db")
 DATA = Path("data")
 PAPER_RUN = "paper_tsmom_multispeed"
+FLOOR_HALT_REASON = "Canary equity fell below min_capital_usd fuse; flattened & permanently halted"
+FLOOR_PENDING_REASON = "Canary equity fell below min_capital_usd fuse; permanently halted, verifying flatten"
 
 
 class CanaryConfig(BaseModel):
@@ -131,9 +134,9 @@ def _broker(config, spec, db, is_live, injected):
 
 def _preflight(config, broker, symbols, *, cold=False, emergency=False, prices=None):
     return broker.preflight_live_account(
-        symbols, min_capital_usd=0 if emergency else config.min_capital_usd,
+        symbols, min_capital_usd=config.min_capital_usd,
         max_capital_usd=config.max_capital_usd, require_withdrawals_disabled=config.require_withdrawals_disabled,
-        require_flat=cold, configure_modes=not emergency, prices=prices,
+        require_flat=cold, configure_modes=not emergency, cold=cold, prices=prices,
         floor_usd=config.per_symbol_min_floor_usd, buffer=config.venue_min_buffer,
     )
 
@@ -159,14 +162,28 @@ def _closed_bar(store, feed, symbols, latest):
     return opens, closes, history, funding
 
 
+class CanaryRiskManager(RiskManager):
+    def _build_orders(self, *, force_flatten, min_notional_by_symbol, **kwargs):
+        # Let the broker enforce the physical step for forced exits, including sub-dollar dust.
+        return super()._build_orders(
+            force_flatten=force_flatten,
+            min_notional_by_symbol=None if force_flatten else min_notional_by_symbol,
+            **kwargs,
+        )
+
+
 def _engine(config, spec, db, broker, initial):
     risk = spec["risk"].model_copy(update={"initial_capital_usd": initial, "min_order_notional_usd": 0})
-    return PortfolioEngine(
+    engine = PortfolioEngine(
         run_id=broker.run_id, strategy=spec["strategy"], risk_config=risk,
         broker=broker, state_db=db, is_swap=True,
         default_funding_rate_8h=spec["costs"].funding_rate_8h_default,
     )
 
+    restored = engine.risk_manager.to_state_dict()
+    engine.risk_manager = CanaryRiskManager(risk, workspace_root=engine.risk_manager.workspace_root)
+    engine.risk_manager.load_state_dict(restored)
+    return engine
 
 class CanaryJournal:
     """One durable in-flight operation per Canary account; recovery never submits an order."""
@@ -183,8 +200,14 @@ class CanaryJournal:
         ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def begin(self, payload):
+    def begin(self, payload, *, engine=None):
         with self.db.conn:
+            if engine is not None:
+                self.db.save_engine_state(
+                    run_id=self.run_id, updated_utc=pd.Timestamp(payload["timestamp"]).to_pydatetime(),
+                    ledger_state=engine.ledger.to_state_dict(), risk_state=engine.risk_manager.to_state_dict(),
+                    pending_targets=engine.pending_targets, commit=False,
+                )
             self.db.conn.execute("INSERT INTO canary_inflight VALUES (?, ?)", (self.run_id, json.dumps(payload)))
 
     def clear(self):
@@ -223,6 +246,7 @@ class CanaryJournal:
         if kind == "emergency":
             engine.ledger.load_state_dict(payload["ledger"])
             engine.risk_manager.permanent_halt = True
+        engine.ledger.cash_usd += payload.get("cash_adjustment", 0.0)
         if payload.get("funding"):
             engine.ledger.apply_funding(payload["funding_prices"], payload["funding"])
         for cid, symbol, side, qty, price, status, reason in self.orders(timestamp):
@@ -247,6 +271,11 @@ class CanaryJournal:
             with self.db.conn:
                 self.clear()
         else:
+            if payload.get("capital_fuse"):
+                complete = not any(abs(p.qty) > 1e-12 for p in engine.ledger.positions.values())
+                engine.risk_manager.halt_reason = FLOOR_HALT_REASON if complete else FLOOR_PENDING_REASON
+            else:
+                engine.risk_manager.halt_reason = payload.get("halt_reason") or engine.risk_manager.halt_reason
             self.persist_emergency(engine, timestamp)
         return True
 
@@ -292,9 +321,9 @@ def _paper_gap(path, db, run_id, latest):
     if live_start is None or live_start <= 0 or live_end is None:
         return None
     # Use the same first and last closed snapshots on both accounts.
-    # Immutable read keeps the paper database and its WAL/SHM sidecars untouched.
+    # A read-only SQLite connection can see committed snapshots still in the WAL.
     try:
-        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
         try:
             paper_start = equity_at(connection, PAPER_RUN, first)
             paper_end = equity_at(connection, PAPER_RUN, last)
@@ -326,6 +355,7 @@ def _summary(config, broker, engine, prices, stamp, processed, fills, reconcilia
         "bars_processed": processed, "equity_usd": equity, "total_return_pct": 100 * (equity / initial - 1),
         "drawdown_pct": 1 - equity / peak,
         "halted": engine.risk_manager.halted, "permanent_halt": engine.risk_manager.permanent_halt,
+        "halt_reason": engine.risk_manager.halt_reason,
         "kill_switch_active": engine.risk_manager.kill_switch_active(),
         "positions": [{"symbol": s, "qty": p.qty} for s, p in sorted(engine.ledger.positions.items()) if p.qty],
         "new_fills": [fill.model_dump(mode="json") for fill in fills],
@@ -347,6 +377,100 @@ def _write_report(config, summary):
     finally:
         intermediate.unlink(missing_ok=True)
 
+def _flatten_locked(config, engine, journal, broker, marks, now, reason, *, account=None, capital_fuse=False):
+    """Persist the halt and only reduce. Caller holds the shared Canary writer lock."""
+    _guard_open_orders(broker)
+    if account is not None:
+        equity, holdings = account
+        engine.ledger.positions = {
+            symbol: Position(symbol=symbol, qty=qty, avg_entry_price=marks[symbol])
+            for symbol, qty in holdings.items()
+        }
+        engine.ledger.cash_usd = equity - sum(qty * marks[symbol] for symbol, qty in holdings.items())
+
+    engine.pending_targets = {}
+    engine.risk_manager.halted = True
+    engine.risk_manager.permanent_halt = True
+    engine.risk_manager.halt_reason = reason
+    stamp = now.floor("s").to_pydatetime()
+    fills = []
+    if engine.ledger.positions:
+        while journal.orders(stamp):
+            stamp += pd.Timedelta(seconds=1)
+        journal.begin({
+            "kind": "emergency", "timestamp": stamp.isoformat(), "ledger": engine.ledger.to_state_dict(),
+            "closes": marks, "halt_reason": reason, "capital_fuse": capital_fuse,
+        }, engine=engine)
+        for symbol in sorted(engine.ledger.positions):
+            for attempt in range(3):
+                qty = engine.ledger.position_qty(symbol)
+                if not qty:
+                    break
+                side = OrderSide.SELL if qty > 0 else OrderSide.BUY
+                intent = OrderIntent(
+                    client_order_id=make_client_order_id(f"{broker.run_id}:emergency:{attempt}", stamp, symbol, side),
+                    timestamp=stamp, symbol=symbol, side=side, qty=abs(qty),
+                    decision_price=marks[symbol], reason="emergency_flatten",
+                )
+                fill = broker.submit_order(intent, engine.ledger, marks[symbol])
+                if fill is None:
+                    break
+                fills.append(fill)
+    reconciliation = None
+    if not broker.dry_run:
+        reconciliation = broker.reconcile(engine.ledger, marks, tolerance_usd=config.reconcile_tolerance_usd)
+    complete = not any(abs(position.qty) > 1e-12 for position in engine.ledger.positions.values())
+    if capital_fuse and complete:
+        engine.risk_manager.halt_reason = FLOOR_HALT_REASON
+    journal.persist_emergency(engine, stamp)
+    summary = _summary(
+        config, broker, engine, marks, now, 0, fills, reconciliation, emergency=True,
+        capital_floor_triggered=capital_fuse, capital_cap_active=False, live_vs_paper_gap=None,
+        flatten_complete=complete,
+    )
+    _write_report(config, summary)
+    return summary
+
+
+def _flatten_below_floor(config, engine, journal, broker, now, account, marks=None):
+    broker.require_reduce_only()
+    if marks is None:
+        symbols = sorted(account[1])
+        marks = broker.quote_marks(symbols) if symbols else {}
+    return _flatten_locked(
+        config, engine, journal, broker, marks, now, FLOOR_PENDING_REASON,
+        account=account, capital_fuse=True,
+    )
+
+
+def _execute_closed_bar(engine, broker, latest, opens, closes, history, observed, minimums,
+                        *, cap_usd=None, prepare_signal=False):
+    original_risk = engine.risk_manager.config
+    current_equity = engine.ledger.equity(opens)
+    scale = min(1.0, cap_usd / current_equity) if cap_usd is not None and current_equity > 0 else 1.0
+    history = {symbol: frame.tail(362) for symbol, frame in history.items()}
+    if prepare_signal and not (
+        engine.risk_manager.halted or engine.risk_manager.permanent_halt or engine.risk_manager.kill_switch_active()
+    ):
+        engine.pending_targets = engine.strategy.compute_targets(history, latest)
+    if scale < 1:
+        engine.pending_targets = {symbol: weight * scale for symbol, weight in engine.pending_targets.items()}
+        engine.risk_manager.config = original_risk.model_copy(update={
+            "max_single_asset_weight": original_risk.max_single_asset_weight * scale,
+            "max_gross_exposure": original_risk.max_gross_exposure * scale,
+            "max_net_exposure": original_risk.max_net_exposure * scale,
+        })
+    broker.set_capital_envelope(opens, cap_usd * original_risk.max_gross_exposure if cap_usd is not None else None)
+    try:
+        engine.step_bar(
+            bar_ts=latest, open_prices=opens, close_prices=closes, causal_history=history,
+            funding_rates={s: observed.get(s, engine.default_funding_rate_8h) for s in opens},
+            estimated_funding_symbols=set(opens) - observed.keys(), min_notional_by_symbol=minimums,
+        )
+    finally:
+        engine.risk_manager.config = original_risk
+        broker.set_capital_envelope({}, None)
+
 
 def run_live_canary_step(
     *, live: bool = False, confirm_live: bool = False, preflight_only: bool = False,
@@ -359,7 +483,6 @@ def run_live_canary_step(
     config, spec = _load_plan(config_path, universe_path, paper_db_path)
     now = _utc_now(now_utc)
     latest = now.floor("4h") - BAR
-    stamp = latest.to_pydatetime()
     with _writer_lock(config.db_path.resolve()):
         db = StateDB(config.db_path)
         try:
@@ -369,7 +492,8 @@ def run_live_canary_step(
             checked = _preflight(config, broker, symbols, cold=saved is None)
             if preflight_only:
                 return {**checked, "timestamp_utc": now.isoformat(), "bars_processed": 0, "new_fills": []}
-            initial = checked["venue_equity_usd"] if is_live else 250.0
+            initial = (saved["ledger"]["initial_cash_usd"] if saved is not None
+                       else checked.get("venue_equity_usd", 250.0))
             engine = _engine(config, spec, db, broker, initial)
             journal = CanaryJournal(db, broker.run_id)
             if saved is None:
@@ -379,44 +503,61 @@ def run_live_canary_step(
                     pending_targets={},
                 )
 
-            if journal.read():
+            if payload := journal.read():
                 resume_symbols = set(symbols) | engine.ledger.positions.keys() | checked.get("venue_positions", {}).keys()
-                resume_marks = broker.quote_marks(sorted(resume_symbols)) if is_live else journal.read()["closes"]
+                resume_marks = broker.quote_marks(sorted(resume_symbols)) if is_live else payload["closes"]
                 if journal.recover(engine, broker, resume_marks, config.reconcile_tolerance_usd):
-                    summary = _summary(config, broker, engine, resume_marks, latest, 0, engine.ledger.fills,
-                                       recovered_interrupted_batch=True, live_vs_paper_gap=None)
+                    if is_live:
+                        account = broker.live_account(resume_marks)
+                        if account[0] < config.min_capital_usd and account[1]:
+                            return _flatten_below_floor(config, engine, journal, broker, now, account, resume_marks)
+                    summary = _summary(
+                        config, broker, engine, resume_marks, latest, 0, engine.ledger.fills,
+                        recovered_interrupted_batch=True, live_vs_paper_gap=None,
+                        capital_floor_triggered=bool(payload.get("capital_fuse")),
+                    )
                     _write_report(config, summary)
                     return summary
 
+            if is_live and checked["capital_floor_breached"]:
+                account = broker.live_account()
+                return _flatten_below_floor(config, engine, journal, broker, now, account)
             _guard_open_orders(broker)
             store = ParquetStore(data_path)
             feed = feed if feed is not None else BingXFeed(store=store)
             opens, closes, history, observed = _closed_bar(store, feed, symbols, latest)
+            account = None
             if is_live:
-                # Actual orders are sent now. Never price real fills at a historical OHLC open.
+                # Orders use current marks. Signal inputs end at the newest closed candle.
                 opens = closes = broker.quote_marks(symbols)
-            reconciliation = broker.reconcile(engine.ledger, opens, tolerance_usd=config.reconcile_tolerance_usd)
-            if is_live and not config.min_capital_usd <= reconciliation.venue_equity_usd <= config.max_capital_usd:
-                raise ReconciliationError("Canary venue equity crossed the capital fuse before execution")
+                account = broker.live_account(opens)
+                if account[0] < config.min_capital_usd:
+                    return _flatten_below_floor(config, engine, journal, broker, now, account, opens)
+            cash_before = engine.ledger.cash_usd
+            if is_live:
+                reconciliation = broker.reconcile(
+                    engine.ledger, opens, tolerance_usd=config.reconcile_tolerance_usd,
+                    venue_account=account, cash_rebase_above=config.max_capital_usd,
+                )
+            else:
+                reconciliation = broker.reconcile(engine.ledger, opens, tolerance_usd=config.reconcile_tolerance_usd)
+            cash_adjustment = engine.ledger.cash_usd - cash_before
+            cap_active = is_live and reconciliation.venue_equity_usd > config.max_capital_usd
             _, previous = db.paper_bar_range(broker.run_id)
             processed = 0
             if previous is None or pd.Timestamp(previous) < latest:
-                if previous is not None and latest - pd.Timestamp(previous) > BAR:
-                    prior_history = {symbol: frame.iloc[:-1].tail(362) for symbol, frame in history.items()}
-                    engine.pending_targets = spec["strategy"].compute_targets(prior_history, latest - BAR)
                 minimums = broker.compute_dynamic_min_notionals(
                     symbols, opens, config.per_symbol_min_floor_usd, config.venue_min_buffer,
                 )
-                fallback = set(opens) - observed.keys()
                 rates = {symbol: observed.get(symbol, engine.default_funding_rate_8h) for symbol in opens}
                 journal.begin({
                     "kind": "bar", "timestamp": latest.isoformat(), "closes": closes,
                     "funding_prices": opens, "funding": rates if latest == latest.floor("8h") else {},
+                    "cash_adjustment": cash_adjustment,
                 })
-                engine.step_bar(
-                    bar_ts=latest, open_prices=opens, close_prices=closes,
-                    causal_history={symbol: frame.tail(362) for symbol, frame in history.items()},
-                    funding_rates=rates, estimated_funding_symbols=fallback, min_notional_by_symbol=minimums,
+                _execute_closed_bar(
+                    engine, broker, latest, opens, closes, history, observed, minimums,
+                    cap_usd=config.max_capital_usd if cap_active else None, prepare_signal=is_live and saved is not None,
                 )
                 with db.conn:
                     journal.clear()
@@ -424,12 +565,12 @@ def run_live_canary_step(
 
             summary = _summary(
                 config, broker, engine, closes, latest, processed, engine.ledger.fills, reconciliation,
-                live_vs_paper_gap=None,
+                live_vs_paper_gap=None, capital_cap_active=cap_active, capital_cash_adjustment_usd=cash_adjustment,
+                signal_execution_mode="immediate_post_close" if is_live else "paper_next_open",
+                sizing_equity_cap_usd=config.max_capital_usd if cap_active else None,
             )
             if is_live:
-                summary["live_vs_paper_gap"] = _paper_gap(
-                    paper_db_path, db, broker.run_id, latest,
-                )
+                summary["live_vs_paper_gap"] = _paper_gap(paper_db_path, db, broker.run_id, latest)
             _write_report(config, summary)
             return summary
         finally:
@@ -444,7 +585,7 @@ def emergency_flatten_canary(
     """Reduce current positions only, using the same process lock as the live step."""
     is_live = _live_mode(live, confirm_live)
     config, spec = _load_plan(config_path, universe_path, paper_db_path)
-    now = _utc_now(now_utc).floor("s")
+    now = _utc_now(now_utc)
     with _writer_lock(config.db_path.resolve()):
         db = StateDB(config.db_path)
         try:
@@ -456,9 +597,10 @@ def emergency_flatten_canary(
             engine = _engine(config, spec, db, broker, initial)
             journal = CanaryJournal(db, broker.run_id)
             if is_live:
-                all_symbols = (set(spec["symbols"]) | checked["venue_positions"].keys()
+                payload = journal.read() or {}
+                all_symbols = (set(payload.get("closes", {})) | checked["venue_positions"].keys()
                                | engine.ledger.positions.keys())
-                marks = broker.quote_marks(sorted(all_symbols))
+                marks = broker.quote_marks(sorted(all_symbols)) if all_symbols else {}
             else:
                 store = ParquetStore(data_path)
                 marks = {
@@ -466,55 +608,10 @@ def emergency_flatten_canary(
                     for symbol in engine.ledger.positions
                 }
             journal.recover(engine, broker, marks, config.reconcile_tolerance_usd)
-            _guard_open_orders(broker)
-
-            if is_live:
-                equity, holdings = broker.live_account(marks)
-                if equity > config.max_capital_usd:
-                    raise ReconciliationError("BingX emergency account exceeds the Canary capital ceiling")
-                # Emergency uses actual venue positions, including manually entered positions.
-                # Starting equity is preserved; the emergency seed records current venue marks.
-                engine.ledger.positions = {
-                    symbol: Position(symbol=symbol, qty=qty, avg_entry_price=marks[symbol])
-                    for symbol, qty in holdings.items()
-                }
-                engine.ledger.cash_usd = equity - sum(qty * marks[symbol] for symbol, qty in holdings.items())
-
-            engine.pending_targets = {}
-            engine.risk_manager.halted = True
-            engine.risk_manager.permanent_halt = True
-            engine.risk_manager.halt_reason = "Canary emergency flatten; manual reset required"
-            if not engine.ledger.positions:
-                journal.persist_emergency(engine, now.to_pydatetime())
-                summary = _summary(config, broker, engine, marks, now, 0, (), emergency=True,
-                                   live_vs_paper_gap=None, flatten_complete=True)
-                _write_report(config, summary)
-                return summary
-
-            # Seconds are used in ordinary client order ID generation. Avoid colliding with a prior
-            # emergency batch in the same second (e.g. an immediate retry after a partial close).
-            stamp = now.to_pydatetime()
-            while journal.orders(stamp):
-                stamp += pd.Timedelta(seconds=1)
-            journal.begin({"kind": "emergency", "timestamp": stamp.isoformat(),
-                           "ledger": engine.ledger.to_state_dict(), "closes": marks})
-            fills = []
-            for symbol, position in sorted(engine.ledger.positions.items()):
-                side = OrderSide.SELL if position.qty > 0 else OrderSide.BUY
-                intent = OrderIntent(
-                    client_order_id=make_client_order_id(broker.run_id + ":emergency", stamp, symbol, side),
-                    timestamp=stamp, symbol=symbol, side=side, qty=abs(position.qty),
-                    decision_price=marks[symbol], reason="emergency_flatten",
-                )
-                fill = broker.submit_order(intent, engine.ledger, marks[symbol])
-                if fill is not None:
-                    fills.append(fill)
-            if is_live:
-                broker.reconcile(engine.ledger, marks, tolerance_usd=config.reconcile_tolerance_usd)
-            journal.persist_emergency(engine, stamp)
-            summary = _summary(config, broker, engine, marks, now, 0, fills, emergency=True,
-                               live_vs_paper_gap=None, flatten_complete=not engine.ledger.positions)
-            _write_report(config, summary)
-            return summary
+            account = broker.live_account(marks) if is_live else None
+            return _flatten_locked(
+                config, engine, journal, broker, marks, now, "Canary emergency flatten; manual reset required",
+                account=account,
+            )
         finally:
             db.close()

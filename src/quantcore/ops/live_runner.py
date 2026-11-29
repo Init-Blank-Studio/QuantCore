@@ -25,7 +25,9 @@ from quantcore.ops.state_db import StateDB
 from quantcore.research.tier_comparison import build_paper_tier_specs, tier_configuration
 
 
-def load_dotenv_file(env_path: Path = Path(".env")) -> dict[str, str]:
+def load_dotenv_file(
+    env_path: Path = Path(".env"), *, allowed_keys: set[str] | None = None,
+) -> dict[str, str]:
     """Minimal zero-dependency .env parser (does not leak secrets to logs)."""
     loaded: dict[str, str] = {}
     if not env_path.exists():
@@ -36,9 +38,8 @@ def load_dotenv_file(env_path: Path = Path(".env")) -> dict[str, str]:
             continue
         k, v = s.split("=", 1)
         k = k.strip()
-        v = v.strip().strip('"').strip("'")
-        if k:
-            loaded[k] = v
+        if k and (allowed_keys is None or k in allowed_keys):
+            loaded[k] = v.strip().strip('"').strip("'")
     return loaded
 
 

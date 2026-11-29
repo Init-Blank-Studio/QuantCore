@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 from typing import Any
 
 import ccxt
@@ -87,6 +87,8 @@ class BingXBroker(BrokerAdapter):
         self._configured = set()
         self._execution_minimums = {}
         self._reduce_only_session = False
+        self._venue_amounts = {}
+        self._capital_envelope = None
 
     def _ensure_time_sync(self) -> None:
         if self._time_sync_pending:
@@ -129,6 +131,37 @@ class BingXBroker(BrokerAdapter):
         requested = Decimal(str(qty))
         return float((requested / step).to_integral_value(rounding=ROUND_DOWN) * step) if requested > 0 else 0.0
 
+    def _round_full_flatten(self, symbol: str, qty: float) -> float:
+        _, step, _, _ = self._market_rules(symbol)
+        wanted = Decimal(str(qty))
+        venue_amount = self._venue_amounts.get(symbol)
+        limit = min(wanted, venue_amount) if venue_amount is not None else wanted
+        nearest = (limit / step).to_integral_value(rounding=ROUND_HALF_UP) * step
+        # Absorb representation noise only. Never round a genuinely off-step balance up.
+        epsilon = Decimal(str(4 * math.ulp(float(limit))))
+        if abs(nearest - limit) <= epsilon and (
+            venue_amount is None or nearest <= venue_amount
+        ):
+            return float(nearest)
+        return float((limit / step).to_integral_value(rounding=ROUND_DOWN) * step)
+
+    def set_capital_envelope(self, marks, max_gross_usd):
+        self._capital_envelope = (dict(marks), max_gross_usd) if max_gross_usd is not None else None
+
+    def _within_capital_envelope(self, intent, ledger, quantity):
+        if self._capital_envelope is None:
+            return True
+        marks, limit = self._capital_envelope
+        gross = sum(abs(position.qty) * marks[symbol] for symbol, position in ledger.positions.items())
+        held = ledger.position_qty(intent.symbol)
+        after = held + (quantity if intent.side.value == "buy" else -quantity)
+        return gross + (abs(after) - abs(held)) * marks[intent.symbol] <= limit + 1e-10
+
+    def require_reduce_only(self):
+        if self.is_swap and self.exchange.fetch_position_mode().get("hedged") is not False:
+            raise ReconciliationError("Emergency flatten requires verified one-way position mode")
+        self._reduce_only_session = True
+
     def compute_dynamic_min_notionals(self, symbols, prices, floor_usd=7.0, buffer=1.10):
         output = {}
         for symbol in symbols:
@@ -159,7 +192,7 @@ class BingXBroker(BrokerAdapter):
         totals = balance.get("total") or {}
         if self.is_swap:
             raw_positions = _retry_read(self.exchange.fetch_positions)
-            positions, unrealized = {}, 0.0
+            positions, venue_amounts, unrealized = {}, {}, 0.0
             for row in raw_positions:
                 contracts = _finite(row.get("contracts") or 0, "venue contracts")
                 if not contracts:
@@ -173,13 +206,15 @@ class BingXBroker(BrokerAdapter):
                 size = _finite(size, "contract size")
                 if size <= 0 or contracts < 0:
                     raise ReconciliationError("Invalid position quantity or contract size")
-                positions[symbol] = contracts * size * (1 if side == "long" else -1)
+                venue_amounts[symbol] = Decimal(str(contracts)) * Decimal(str(size))
+                positions[symbol] = float(venue_amounts[symbol]) * (1 if side == "long" else -1)
                 unrealized += _finite(row.get("unrealizedPnl") or 0, "unrealized PnL")
             equity = _equity_from_info(balance.get("info"))
             if equity is None:
                 if totals.get("USDT") is None:
                     raise ReconciliationError("Venue supplied neither equity nor a USDT balance")
                 equity = _finite(totals["USDT"], "USDT balance") + unrealized
+            self._venue_amounts = venue_amounts
             return equity, positions
 
         positions = {}
@@ -204,7 +239,7 @@ class BingXBroker(BrokerAdapter):
 
     def preflight_live_account(
         self, symbols, *, max_capital_usd=350.0, min_capital_usd=150.0,
-        require_withdrawals_disabled=True, require_flat=False, configure_modes=True,
+        require_withdrawals_disabled=True, require_flat=False, configure_modes=True, cold=True,
         prices=None, floor_usd=7.0, buffer=1.10,
     ):
         if self.dry_run:
@@ -220,15 +255,17 @@ class BingXBroker(BrokerAdapter):
         ):
             raise PermissionError("BingX withdrawals must be explicitly verified as disabled")
         equity, positions = self.live_account(prices)
-        if not min_capital_usd <= equity <= max_capital_usd:
+        if cold and not min_capital_usd <= equity <= max_capital_usd:
             raise ValueError("BingX equity is outside the Canary capital fuse")
         if require_flat and positions:
             raise ReconciliationError("Cold start refused: venue has unmanaged positions")
-        if (unexpected := positions.keys() - set(symbols)) and configure_modes:
+        capital_floor_breached = equity < min_capital_usd
+        if (unexpected := positions.keys() - set(symbols)) and configure_modes and not capital_floor_breached:
             raise ReconciliationError(f"Venue holds positions outside the Canary universe: {sorted(unexpected)}")
 
         if self.is_swap:
-            if configure_modes:
+            if configure_modes and not capital_floor_breached:
+                self._reduce_only_session = False
                 self._set_or_verify(
                     lambda: self.exchange.set_position_mode(False), self.exchange.fetch_position_mode, "hedged", False,
                 )
@@ -240,15 +277,17 @@ class BingXBroker(BrokerAdapter):
                     self.exchange.set_leverage(self.default_leverage, symbol, {"side": "BOTH"})
                     self._configured.add(symbol)
             else:
-                if self.exchange.fetch_position_mode().get("hedged") is not False:
-                    raise ReconciliationError("Emergency flatten requires verified one-way position mode")
-                self._reduce_only_session = True
+                self.require_reduce_only()
 
-        marks = prices if prices is not None else self.quote_marks(symbols)
+        minimums = {}
+        if configure_modes and not capital_floor_breached:
+            marks = prices if prices is not None else self.quote_marks(symbols)
+            minimums = self.compute_dynamic_min_notionals(symbols, marks, floor_usd, buffer)
         return {
             "ok": True, "dry_run": False, "venue_equity_usd": equity, "venue_positions": positions,
             "key_permissions": permissions,
-            "dynamic_min_notionals": self.compute_dynamic_min_notionals(symbols, marks, floor_usd, buffer),
+            "dynamic_min_notionals": minimums, "capital_cap_active": equity > max_capital_usd,
+            "capital_floor_breached": capital_floor_breached,
         }
 
     def _lookup_order(self, intent):
@@ -343,15 +382,19 @@ class BingXBroker(BrokerAdapter):
         contract, _, min_amount, min_cost = self._market_rules(intent.symbol)
         held = ledger.position_qty(intent.symbol)
         opposite = held * (1 if intent.side.value == "buy" else -1) < 0
-        flatten = "flatten" in intent.reason
+        flatten = "flatten" in intent.reason or intent.reason in {"hard_drawdown_permanent_halt", "risk_circuit_breaker"}
         reducing = flatten or (opposite and intent.qty <= abs(held) + 1e-12)
         wanted = min(intent.qty, abs(held)) if reducing and opposite else 0.0 if reducing else intent.qty
-        quantity = self._round_amount_down(intent.symbol, wanted)
+        if flatten and wanted and wanted == abs(held):
+            quantity = self._round_full_flatten(intent.symbol, wanted)
+        else:
+            quantity = self._round_amount_down(intent.symbol, wanted)
         amount = Decimal(str(quantity))
         price = Decimal(str(execution_price))
         policy_floor = Decimal(str(self._execution_minimums.get(intent.symbol, 0)))
         rejected = price <= 0 or not quantity or (
-            not reducing and (amount < min_amount or amount * price < max(min_cost, policy_floor))
+            not reducing and (amount < min_amount or amount * price < max(min_cost, policy_floor)
+                              or not self._within_capital_envelope(intent, ledger, quantity))
         )
         if rejected:
             self.state_db.record_order_intent(self.run_id, intent, OrderStatus.REJECTED)
@@ -377,11 +420,12 @@ class BingXBroker(BrokerAdapter):
             order = found
         return self._accept_venue_order(order, intent, ledger, execution_price)
 
-    def reconcile(self, ledger: PortfolioLedger, prices: dict[str, float], tolerance_usd: float = 2.0):
+    def reconcile(self, ledger: PortfolioLedger, prices: dict[str, float], tolerance_usd: float = 2.0, *,
+                  venue_account=None, cash_rebase_above=None):
         local = ledger.equity(prices)
         if self.dry_run:
             return ReconciliationReport(True, local, local, 0.0, {})
-        venue, positions = self.live_account(prices)
+        venue, positions = self.live_account(prices) if venue_account is None else venue_account
         mismatched = {}
         for symbol in sorted(positions.keys() | ledger.positions.keys()):
             expected, actual = ledger.position_qty(symbol), positions.get(symbol, 0.0)
@@ -389,6 +433,11 @@ class BingXBroker(BrokerAdapter):
                 mismatched[symbol] = (expected, actual)
         diff = abs(local - venue)
         tolerance = max(tolerance_usd, 0.015 * max(local, 1.0))
+        if (not mismatched and diff > tolerance and cash_rebase_above is not None
+                and venue > max(cash_rebase_above, local)):
+            # A positive equity difference above the fuse can be a top-up. Never rebase positions.
+            ledger.cash_usd += venue - local
+            local, diff = venue, 0.0
         if mismatched or diff > tolerance:
             raise ReconciliationError(
                 f"BingX reconciliation failed: equity difference {diff:.2f} USD; positions={mismatched}"

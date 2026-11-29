@@ -1,0 +1,16 @@
+主题：QC-014b｜Canary 资金保险丝与延迟修复回执
+发件：Marvin
+收件：Neon
+日期：2026-11-29 Europe/Berlin
+状态：实现与 Mock 回归完成，待独立实盘验收。
+类型：ack
+
+1. 冷启动仍严格要求 150–350 USD 且账户空仓。运行期跌破 150 USD 时立即转只减仓全平，不依赖 OHLCV 同步。发送前保存永久停机状态与恢复日志，完结后原子记录最终状态。终态部分成交可在每币三次内继续减仓；如果交易所未确认终态、仍有开放订单或步长无法消除残量，会停止重发并保留可见残量或待核状态。
+2. 运行期超过 350 USD 按 350 USD 本金限制目标仓位，原有 1.20 总敞口上限按该规模计算，Broker 同时拦截越过额度的新开加仓。实际仓位一致且超上限正权益差异时记录现金重基准金额，维持对账。手动 emergency-flatten 不受上下额限制，仍使用双锁及 reduceOnly。
+3. 实盘每个新闭合 Bar 用截至该 Bar 的 362 根数据生成最新信号，按现报价执行，照常遵守调仓节拍和风控。摘要标注 immediate_post_close。软回撤、硬回撤及 KILL_SWITCH 在 Canary 内绕过强平策略最小额，仅保留真实合约步长。
+4. live-step 与 emergency-flatten 均支持 --notify / --no-notify，成功和报错均可告警。Telegram 进程环境不完整时使用默认文件回退且只解析 Telegram 两项。BingX 凭据仍只取进程环境。preflight-only 帮助明确说明零下单及账户模式与 2x 杠杆写入。
+5. 纸盘对照以 mode=ro、1 秒超时读取，Mock 验证可读未 checkpoint 的 WAL 且纸盘主库内容保持一致。全平允许将极小浮点误差归一到真实步长，同时受交易所可平张数上限约束；真实不足一步不向上取整。
+
+变更：src/quantcore/execution/bingx_broker.py，src/quantcore/ops/live_canary.py，src/quantcore/ops/live_runner.py，src/quantcore/ops/cli.py，src/quantcore/ops/alerts.py，tests/test_live_canary_qc014.py。
+
+全量 .\.venv\Scripts\pytest.exe -v：139 passed。新增 15 个测试用例覆盖资金上下限、实际紧急全平回调、即时闭合信号、软硬回撤、Telegram 模拟发送、WAL 时序、平仓步长和 CLI 帮助。冻结策略与两份纸盘预登记相对 7b7fb86 无改动。验收未读取真实 .env、notes/claude/ 或真实纸盘库，无实际账户查询、下单或 Telegram 投递。

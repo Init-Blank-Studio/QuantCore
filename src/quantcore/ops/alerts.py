@@ -23,12 +23,16 @@ PAPER_TIER_LABELS = {
 
 
 def send_telegram_message(text: str, env_path: Path | None = Path(".env")) -> dict[str, Any]:
-    try:
-        values = load_dotenv_file(env_path) if env_path is not None else {}
-    except (OSError, ValueError) as exc:
-        return {"sent": False, "error_type": type(exc).__name__}
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", values.get("TELEGRAM_BOT_TOKEN", "")).strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", values.get("TELEGRAM_CHAT_ID", "")).strip()
+    names = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"}
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if env_path is not None and not (token and chat_id):
+        try:
+            values = load_dotenv_file(env_path, allowed_keys=names)
+        except (OSError, ValueError) as exc:
+            return {"sent": False, "error_type": type(exc).__name__}
+        token = token or values.get("TELEGRAM_BOT_TOKEN", "").strip()
+        chat_id = chat_id or values.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return {"sent": False, "reason": "not_configured"}
 
@@ -180,6 +184,11 @@ def format_live_canary_alert(summary: dict[str, Any]) -> str:
         lines.append(f"📐 实盘 vs 纸盘：收益 {gap['return_gap_pp']:+.2f} 个百分点 · {bps}")
     else:
         lines.append("📐 实盘 vs 纸盘：暂无同期数据")
+    if summary.get("capital_floor_triggered"):
+        lines.append("🛑 资金下限触发，已永久停机。"+
+                     (" 仍有仓位待平。" if summary.get("flatten_complete") is False else ""))
+    if summary.get("capital_cap_active"):
+        lines.append(f"⚠️ 资金上限启用，按 {summary.get('sizing_equity_cap_usd', 350):.2f} USD 本金规模限仓")
     if summary.get("permanent_halt"):
         lines.append("🛑 已停机，需人工复核")
     elif summary.get("kill_switch_active") or summary.get("halted"):

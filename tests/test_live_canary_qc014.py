@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -403,3 +404,159 @@ def test_default_step_uses_a_separate_dry_run_account_and_no_private_calls(works
         assert db.load_engine_state(RUN + "_dry_run") is not None
     finally:
         db.close()
+
+
+def test_running_account_below_floor_flattens_before_sync_and_persists_halt(workspace):
+    venue, path, options = workspace
+    seed(path, holding=True)
+    venue.positions[SOL] = 0.5
+    venue.equity = 140
+    feed = Mock()
+    summary = canary.run_live_canary_step(**options, feed=feed)
+    assert summary["capital_floor_triggered"] and summary["flatten_complete"]
+    assert summary["permanent_halt"] and not summary["positions"]
+    assert "资金下限触发" in format_live_canary_alert(summary)
+    assert venue.create_order.call_args.kwargs["params"]["reduceOnly"]
+    venue.set_leverage.assert_not_called()
+    feed.sync_ohlcv.assert_not_called()
+    with closing(StateDB(path)) as db:
+        risk_state = db.load_engine_state(RUN)["risk"]
+    assert risk_state["permanent_halt"] and risk_state["halted"]
+    assert risk_state["halt_reason"] == canary.FLOOR_HALT_REASON
+
+
+@pytest.mark.parametrize("equity", [140, 400])
+def test_cold_account_capital_fuse_still_blocks_both_ends(workspace, equity):
+    venue, _, options = workspace
+    venue.equity = equity
+    with pytest.raises(ValueError, match="outside"):
+        canary.run_live_canary_step(**options, feed=Mock())
+    venue.create_order.assert_not_called()
+    venue.set_leverage.assert_not_called()
+
+
+def test_running_above_cap_reconciles_topup_and_limits_new_target(workspace, monkeypatch):
+    venue, path, options = workspace
+    seed(path)
+    venue.equity = 420.0
+    monkeypatch.setattr(MultiSpeedTSMOMStrategy, "compute_targets", lambda self, history, ts: {SOL: 1.0})
+    summary = canary.run_live_canary_step(**options, feed=Mock())
+    assert summary["capital_cap_active"] and summary["sizing_equity_cap_usd"] == 350
+    assert summary["capital_cash_adjustment_usd"] == pytest.approx(170)
+    assert summary["bars_processed"] == 1 and venue.create_order.call_count == 1
+    # Frozen 40% per-asset limit applies to 350 USD sizing equity, not 420 USD.
+    assert 0 < venue.create_order.call_args.kwargs["amount"] * 100 <= 140
+    assert "资金上限启用" in format_live_canary_alert(summary)
+
+
+@pytest.mark.parametrize("equity", [50, 500, 10000])
+def test_emergency_flatten_ignores_capital_fuses(workspace, equity):
+    venue, path, options = workspace
+    seed(path, holding=True)
+    venue.positions[SOL] = 0.5
+    venue.equity = equity
+    result = canary.emergency_flatten_canary(**options)
+    assert result["flatten_complete"] and result["permanent_halt"]
+    assert venue.create_order.call_args.kwargs["params"]["reduceOnly"]
+    venue.set_leverage.assert_not_called()
+
+
+def test_normal_live_step_executes_current_closed_signal_not_old_saved_target(workspace, monkeypatch):
+    venue, path, options = workspace
+    seed(path, old_bar=False)
+    calls = []
+
+    def newest(self, history, timestamp):
+        calls.append(timestamp)
+        assert all(len(frame) == 362 and frame.index.max() == LATEST for frame in history.values())
+        return {SOL: -0.3}
+
+    monkeypatch.setattr(MultiSpeedTSMOMStrategy, "compute_targets", newest)
+    result = canary.run_live_canary_step(**options, feed=Mock())
+    assert calls and all(timestamp == LATEST for timestamp in calls)
+    assert result["signal_execution_mode"] == "immediate_post_close"
+    # Seeded prior target was long, actual order follows the newest closed signal.
+    assert venue.create_order.call_args.kwargs["side"] == "sell"
+
+
+@pytest.mark.parametrize("peak,hard", [(350, False), (500, True)])
+def test_canary_soft_and_hard_drawdown_still_reduce_positions(workspace, peak, hard):
+    venue, path, options = workspace
+    seed(path, holding=True)
+    venue.positions[SOL] = 0.5
+    with closing(StateDB(path)) as db:
+        saved = db.load_engine_state(RUN)
+        saved["ledger"]["peak_equity_usd"] = peak
+        db.save_engine_state(
+            run_id=RUN, updated_utc=LATEST.to_pydatetime(), ledger_state=saved["ledger"],
+            risk_state=saved["risk"], pending_targets=saved["pending_targets"],
+        )
+    summary = canary.run_live_canary_step(**options, feed=Mock())
+    assert summary["halted"] and summary["permanent_halt"] is hard
+    assert not summary["positions"]
+    assert venue.create_order.call_args.kwargs["params"]["reduceOnly"]
+
+
+def test_paper_gap_reads_uncheckpointed_wal_without_writing_paper(tmp_path):
+    paper_path, live_path = tmp_path / "paper.db", tmp_path / "live.db"
+    start = LATEST - canary.BAR
+    with closing(StateDB(paper_path)) as paper, closing(StateDB(live_path)) as live:
+        paper.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        paper.conn.execute("PRAGMA wal_autocheckpoint=0")
+        initial_db_bytes = paper_path.read_bytes()
+        for database, account, capital, final in ((paper, canary.PAPER_RUN, 300, 306), (live, RUN, 250, 260)):
+            ledger = PortfolioLedger(capital)
+            database.record_snapshot(account, ledger.mark_to_market(start.to_pydatetime(), {}, halted=False))
+            ledger.cash_usd = final
+            database.record_snapshot(account, ledger.mark_to_market(LATEST.to_pydatetime(), {}, halted=False))
+        assert paper_path.with_name(paper_path.name + "-wal").stat().st_size > 0
+        assert paper_path.read_bytes() == initial_db_bytes
+        gap = canary._paper_gap(paper_path, live, RUN, LATEST)
+        assert gap["return_gap_pp"] == pytest.approx(2)
+        assert paper_path.read_bytes() == initial_db_bytes
+
+
+def test_full_flatten_rounds_float_noise_but_not_a_genuinely_off_step_quantity(adapter):
+    import math
+
+    broker, venue = adapter
+    ledger = PortfolioLedger(250)
+    local = math.nextafter(0.03, 0)
+    ledger.positions[SOL] = Position(symbol=SOL, qty=local, avg_entry_price=100)
+    venue.positions[SOL] = 0.03
+    broker.live_account()
+    assert broker._round_amount_down(SOL, local) == 0.02
+    assert broker._round_full_flatten(SOL, 0.027) == 0.02
+    assert broker.submit_order(intent(SOL, local, "sell", "emergency_flatten"), ledger, 100).qty == 0.03
+    assert venue.create_order.call_args.kwargs["params"]["reduceOnly"]
+    assert venue.positions[SOL] == 0
+    assert not ledger.positions
+
+
+@pytest.mark.parametrize("command", ["live-step", "emergency-flatten"])
+def test_canary_notify_can_use_telegram_only_env_fallback(command, monkeypatch):
+    import httpx
+
+    from quantcore.ops import alerts
+
+    for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    loader = Mock(return_value={"TELEGRAM_BOT_TOKEN": "123:test-telegram", "TELEGRAM_CHAT_ID": "42"})
+    transport = Mock(return_value=httpx.Response(200, request=httpx.Request("POST", "https://example.invalid"),
+                                                 json={"ok": True}))
+    monkeypatch.setattr(alerts, "load_dotenv_file", loader)
+    monkeypatch.setattr(alerts.httpx, "post", transport)
+    monkeypatch.setattr(cli, "run_live_canary_step", lambda **kwargs: {"bars_processed": 1, "dry_run": True})
+    monkeypatch.setattr(cli, "emergency_flatten_canary", lambda **kwargs: {"emergency": True, "dry_run": True})
+    cli_result = CliRunner().invoke(cli.app, [command, "--notify"])
+    assert cli_result.exit_code == 0, cli_result.output
+    loader.assert_called_once_with(Path(".env"), allowed_keys={"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"})
+    assert transport.call_args.kwargs["json"]["chat_id"] == "42"
+    assert "123:test-telegram" not in cli_result.output
+
+
+def test_canary_preflight_help_discloses_account_mode_changes():
+    result = CliRunner().invoke(cli.app, ["live-step", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "2x" in result.output
+    assert "不下单" in result.output or "Places no orders" in result.output
