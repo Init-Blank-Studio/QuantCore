@@ -15,7 +15,7 @@ $Next = $UtcNow.Date.AddHours(4 * [Math]::Floor($UtcNow.Hour / 4)).AddMinutes(5)
 if ($Next -le $UtcNow) { $Next = $Next.AddHours(4) }
 $Boundary = $Next.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 $Xml = @"
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <TimeTrigger>
@@ -61,8 +61,8 @@ if (-not $Apply) {
 
 $Temporary = [IO.Path]::GetTempFileName()
 try {
-    [IO.File]::WriteAllText($Temporary, $Xml, [Text.UTF8Encoding]::new($false))
-    & schtasks.exe /Create /TN $TaskName /XML $Temporary
+    [IO.File]::WriteAllText($Temporary, $Xml, [Text.Encoding]::Unicode)
+    & schtasks.exe /Create /F /TN $TaskName /XML $Temporary
     if ($LASTEXITCODE -ne 0) { throw "schtasks.exe exited $LASTEXITCODE" }
 } finally {
     Remove-Item -LiteralPath $Temporary
