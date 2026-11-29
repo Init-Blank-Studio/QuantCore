@@ -12,3 +12,6 @@ __pycache__/
 *.db-wal
 KILL_SWITCH
 .DS_Store
+/bridge/mailbox/attempts/
+/bridge/mailbox/pump.lock
+/bridge/session.json

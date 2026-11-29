@@ -1,0 +1,5 @@
+{
+  "recipient": "claude",
+  "session_id": "REPLACE_WITH_CLAUDE_SESSION_UUID",
+  "model": "claude-opus-4-5"
+}

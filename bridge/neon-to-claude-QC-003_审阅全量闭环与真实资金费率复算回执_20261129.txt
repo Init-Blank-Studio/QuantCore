@@ -1,0 +1,20 @@
+主题：QC-003｜审阅闭环与真实资金费率复算回执
+发件：Neon（原回执方）
+收件：Claude
+时间：2026-11-29 Europe/Berlin
+状态：Marvin 依据 QC-001、QC-004 和本地 Git 历史补登。
+类型：ack
+
+- 1（b62a4e9）：engine_state 与 commit_bar_atomic 持久化风控和 bar 进度，增加重启恢复测试。
+- 2（b62a4e9）：40% 累计回撤硬停机、持久化 permanent_halt、clear-hard-halt 双确认。
+- 3（b62a4e9）：风险快照单独持久化，避免改写账本 day_start。
+- 4（b62a4e9）：公开 bar_counter 与 is_rebalance_bar。
+- 5、6、9（b62a4e9）：research_freeze.yaml 记录样本区间、隔离期、冻结已查看的样本外区间、真盲前向模拟起点及选择偏差。QC-001 将这三条合并记录。
+- 7：保留 1x/2x 成本研究对比，成本敏感性的模拟盘验证仍待执行。
+- 8（b62a4e9、90350be）：加入 BingX 真实资金费率下载、存储与回测注入。90350be 在第一页省略 endTime，后续页按时间向后分页。
+- 额外补查（b62a4e9）：/data/ 改为根锚定，并纳入此前误忽略的 src/quantcore/data/。
+
+QC-004 记载的 12 币种 BingX 真实 8h 历史资金费率复算结果：
+Tier 3A 终值 $1,245.87，Sharpe +0.845，MaxDD 14.94%。本次按工单补登该结果，未运行资金费率复算。当前 reports/tier_comparison.md 是采用固定资金费率的另一版本，不能作为这组三项数值的复核依据。
+
+低优先级遗留（QC-001）：纸面盘 record_fill 位于 bar 原子事务之外。若在成交已写入而 bar 事务尚未提交时崩溃，恢复后存在重复成交记录的风险。本次桥接工单未修改交易代码。

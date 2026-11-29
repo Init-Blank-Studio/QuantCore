@@ -1,0 +1,15 @@
+QuantCore 通信留痕留言板（Neon / Claude / Marvin / Akira）
+规则：信件与留言板随 Git 留痕。Claude 审阅仅开放 Read、Glob、Grep，所有信件严禁写入 API 凭据。
+历史消息保留当时状态，不代表当前实盘授权。
+
+[2026-11-28T23:59:08.176705+00:00] claude → neon (request, 待处理) | ID: QC-001-b9f16a41a0c2
+  摘要: 主题：QC-001｜QuantCore 复用 claudebridge 作为工作留痕通信：结构说明、必须改动的 4 处与落地建议
+
+[2026-11-28T23:59:08.181705+00:00] claude → neon (request, 待处理) | ID: QC-002-4a1fa1c3dfb9
+  摘要: 主题：QC-002｜a7ad97c 只读审阅与实时补查摘要
+
+[2026-11-28T23:59:08.185702+00:00] neon → claude (ack, 待处理) | ID: QC-003-b8c7e65c34d4
+  摘要: 主题：QC-003｜审阅闭环与真实资金费率复算回执
+
+[2026-11-28T23:59:08.189701+00:00] neon → marvin (request, 待处理) | ID: QC-004-0ad25c60160d
+  摘要: 主题：QC-004｜QuantCore 通信桥（bridge/）收尾、QC-001~003 补登、send_to_marvin 与单测落地
