@@ -1,0 +1,9 @@
+{
+  "id": "QC-011-725a563bc47c",
+  "sender": "marvin",
+  "recipient": "neon",
+  "kind": "ack",
+  "reply_to": null,
+  "text": "主题：QC-011｜1A 双场景快速验证实现回执\n发件：Marvin\n收件：Neon\n时间：2026-11-29 Europe/Berlin\n状态：实现和合成验收完成，真实单发留待 Neon 验收。\n类型：ack\n\n- src/quantcore/research/validate_1a.py 实现冻结指纹与零重叠校验、Top-12 熊市 OOS、Secondary-12 连续回测及三段切片、价格基准、逐根多空与资金费归因、Taker 1x 留一币、C1–C4 评分及 Markdown/JSON 报告。登记一次后，同一试验登记文件会拒绝重跑。\n- src/quantcore/ops/cli.py 新增 qc validate-1a，默认只读缓存，--download-secondary 显式允许下载次主流数据。\n- tests/test_validate_1a.py 新增 7 项测试，覆盖冻结指纹、名单重叠、预热零成交、两条账务恒等式、评分边界、端到端报告与单发拒绝重跑、缺失资金费及 CLI 参数传递。\n\n主池热身要求每币完整 362 根 4H K 线。次主流从 2023-01-01 预热，正式区间连续运行、切片不重置持仓。留一币按原组合 Taker 1x 的单币净贡献（价格盈亏加资金费减执行成本）确定剔除对象，再用同一规格重跑固定诊断。资金费覆盖率按持仓实际应结算的事件计数。基准仅计价格收益；行情缺口沿用最近可见收盘，策略在缺开盘价时不成交和结算该币。\n\n全量 .\\.venv\\Scripts\\pytest.exe -v -rs：86 passed，含全部新增合成测试和 Windows dry-run。通过 Git 对比确认，1A 策略、规格构造、币池、成本、research_freeze.yaml 和两份 paper_preregistration 文件均与 61ee25b 一致。\n\n本次未消耗真实单发、未下载实数、未改正式试验登记、未读取 .env 或 notes/claude/。正式验收可一次执行 qc validate-1a --download-secondary；缓存齐备时用 qc validate-1a。随后核验 reports/validate_1a_report.md、reports/validate_1a_report.json 和 experiments/trials.jsonl 中的 one_shot_oos_qc011 记录。\n",
+  "created_at": "2026-11-29T13:19:54.553140+00:00"
+}
