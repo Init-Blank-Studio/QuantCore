@@ -51,3 +51,24 @@ engine_accounting_changes:
       Settle 00:00, 08:00 and 16:00 UTC funding on positions carried into the bar
       using the bar open price, before executing opening orders. This corrects
       execution accounting while retaining the existing paper preregistration fingerprints.
+
+one_shot_evaluations:
+  - id: QC-011
+    preregistered_utc: "2026-11-29T13:02:00+00:00"
+    candidate: "tsmom_multispeed"
+    config_fingerprint: "1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf"
+    bear_oos_window_utc: "2025-06-08..2026-11-28"
+    secondary_universe_selection_rule: >
+      Top 12 active BingX USDT perpetual crypto contracts by 24h quote volume on
+      2026-11-29 excluding top12_swap, stablecoins, and commodities/indices, whose
+      earliest BingX 4H candle is <= 2024-06-01T00:00:00Z (all 12 selected start
+      2023-01-01T00:00:00Z; zero return peeking).
+    discipline: >
+      Strict one-shot evaluation of frozen 1A (tsmom_multispeed) on the 1.5-year bear OOS
+      window and unseen secondary-12 universe. NO parameter tuning or iterative re-fitting
+      is permitted on 2025-06-08..2026-11-28 after inspecting results.
+    pass_criteria:
+      - "Weapon 1 (Top-12 Bear OOS 2025-06-08..2026-11-28): Taker 1x Sharpe > 0 AND Taker 2x Sharpe > 0"
+      - "Weapon 1 Short-Leg Proof: short_price_pnl_usd > 0 in Taker 1x during the bear market"
+      - "Weapon 1 Risk & Benchmark Dominance: Taker 1x MaxDD < 25% AND outperforms both BTC BH and Top-12 EW on net return and Sharpe"
+      - "Weapon 2 (Unseen Secondary-12 Swap Generalization): Taker 1x Sharpe > 0 AND Taker 2x Sharpe > 0 across full span (2023-07-01..2026-11-28) and bear OOS span"

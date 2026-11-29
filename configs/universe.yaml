@@ -38,6 +38,23 @@ top12_swap:
   - LTC/USDT:USDT
   - TRX/USDT:USDT
 
+# Unseen secondary-12 liquid swap universe for QC-011 generalization test
+# Objective rule: descending BingX 24h quote volume on 2026-11-29 excluding top12_swap/stablecoins/commodities,
+# first 12 active crypto swaps with BingX 4H history starting <= 2024-06-01 (all 12 start 2023-01-01).
+secondary12_swap:
+  - PEOPLE/USDT:USDT
+  - OP/USDT:USDT
+  - APE/USDT:USDT
+  - APT/USDT:USDT
+  - GALA/USDT:USDT
+  - RUNE/USDT:USDT
+  - JASMY/USDT:USDT
+  - NEAR/USDT:USDT
+  - INJ/USDT:USDT
+  - LDO/USDT:USDT
+  - UNI/USDT:USDT
+  - ATOM/USDT:USDT
+
 # Default conservative cost baselines (will be updated/verified by `qc probe-bingx`)
 costs:
   spot:
