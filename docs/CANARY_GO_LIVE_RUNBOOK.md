@@ -1,51 +1,53 @@
-# Akira 的 Canary 上线与 5 秒急救
+# Akira 的 Canary 演练与 5 秒急救
 
-在 `D:\QuantCore` 打开 PowerShell。**1A 和 S2-D 二选一，同一个 BingX 账户只跑一路。**
+**常规实盘只在 VPS 上运行。** Windows 用于纸盘、Canary 演练、零下单预检和紧急全平。同一个 BingX 账户同一时间只让一台机器跑一路 Canary。默认选 1A，S2-D 由 Akira 显式选择。
 
-**1. 建专用 API Key。** 在 BingX 只开合约交易，**严禁勾提现**，建议绑定自己的固定公网 IP。用下面的命令把凭据存到 Windows 用户环境，同时让当前窗口生效。输入会隐藏。
+## Windows 上先清除旧凭据
+
+曾按旧手册保存过凭据时，清掉 Windows 用户环境与当前窗口中的副本。关闭并重新打开先前已继承密钥的窗口和应用。
 
 ```powershell
 Set-Location 'D:\QuantCore'
-function Set-CanarySecret($Name) {
-    $Secret = [Net.NetworkCredential]::new('', (Read-Host $Name -AsSecureString)).Password
-    if ([string]::IsNullOrWhiteSpace($Secret)) { throw "$Name cannot be empty" }
-    [Environment]::SetEnvironmentVariable($Name, $Secret, 'User')
-    Set-Item "Env:$Name" $Secret
-}
-Set-CanarySecret BINGX_API_KEY
-Set-CanarySecret BINGX_API_SECRET
-Set-CanarySecret TELEGRAM_BOT_TOKEN
-Set-CanarySecret TELEGRAM_CHAT_ID
+[Environment]::SetEnvironmentVariable('BINGX_API_KEY', $null, 'User')
+[Environment]::SetEnvironmentVariable('BINGX_API_SECRET', $null, 'User')
+Remove-Item Env:BINGX_API_KEY, Env:BINGX_API_SECRET -ErrorAction SilentlyContinue
+$Cfg = 'configs/live_canary_tsmom.yaml'
 ```
 
-**2. 选配置，先预检。预检 0 下单，但会核验并设置合约单向持仓、全仓、2x 杠杆。**
-
-```powershell
-$Cfg = 'configs/live_canary_tsmom.yaml'  # 1A。如选 S2-D，换成 configs/live_canary_s2d.yaml
-uv run --frozen --no-env-file qc live-step --config $Cfg --live --i-confirm-live-orders --preflight-only
-```
-
-**3. 在同一窗口试告警，再单次试跑。** Telegram 测试必须送达。下一条会允许真实订单，跑完到 BingX 核对订单和持仓。
-
-```powershell
-uv run --frozen --no-env-file qc test-telegram
-uv run --frozen --no-env-file qc live-step --config $Cfg --live --i-confirm-live-orders --notify
-```
-
-**4. 先预览，再启用。** 任务名为 `QuantCore Live Canary 4H`，UTC 00/04/08/12/16/20 点的 :07 运行，比纸盘晚两分钟。任务需要该 Windows 用户保持登录。若任务拿不到刚保存的变量，重新登录 Windows。
+## 演练与零下单预检
 
 ```powershell
 .\scripts\register_live_canary_task.ps1 -DryRun -Config $Cfg
-# 只执行与你第 2 步一致的一行
-.\scripts\register_live_canary_task.ps1 -Apply -EnableLiveOrders -Config 'configs/live_canary_tsmom.yaml'
-.\scripts\register_live_canary_task.ps1 -Apply -EnableLiveOrders -Config 'configs/live_canary_s2d.yaml'
+# 仅在需要 Windows 演练任务时执行
+.\scripts\register_live_canary_task.ps1 -Apply -Config $Cfg
 ```
 
-**5. 5 秒急救。** 先建总停机文件，后续风控步会停止开新仓并尝试减仓。急需现在全平时，立即执行第二条，并在 BingX 核实已经空仓。若工具报错、锁忙或断网，直接在 BingX 检查挂单和持仓。确认仓位前，保持停机文件。
+Windows 任务只会演练。若需测试 Telegram，把 `TELEGRAM_BOT_TOKEN` 和 `TELEGRAM_CHAT_ID` 设在当前窗口的 `Env:`，然后运行 `uv run --frozen --no-env-file qc test-telegram`。凭据不写入用户环境。
+
+**实盘预检 0 下单，但会核验并设置合约单向持仓、全仓、2x 杠杆。** 仅在当前窗口输入获授权的临时凭据，命令完成后自动清理。正常情况下请在 VPS 做预检。绑定 VPS IPv4 的密钥无法从 Windows 使用。
+
+```powershell
+function Invoke-CanaryWithTemporaryKey([string[]]$Arguments) {
+    try {
+        Set-Item Env:BINGX_API_KEY ([Net.NetworkCredential]::new('', (Read-Host 'BingX API Key' -AsSecureString)).Password)
+        Set-Item Env:BINGX_API_SECRET ([Net.NetworkCredential]::new('', (Read-Host 'BingX API Secret' -AsSecureString)).Password)
+        uv run --frozen --no-env-file qc @Arguments
+    } finally {
+        Remove-Item Env:BINGX_API_KEY, Env:BINGX_API_SECRET -ErrorAction SilentlyContinue
+    }
+}
+Invoke-CanaryWithTemporaryKey -Arguments @('live-step','--config',$Cfg,'--live','--i-confirm-live-orders','--preflight-only')
+```
+
+## 切到 VPS 与紧急全平
+
+切换前先在 Windows 的任务计划程序里**停用并删除** `QuantCore Live Canary 4H`，并确认没有执行中的实例。按 [VPS 部署手册](../deploy/VPS_DEPLOY_GUIDE_ZH.md) 接管纸盘和 Canary。
+
+急停时优先通过 VPS 或 BingX 网页操作。在 Windows 建停机文件只影响 Windows 上的进程。若必须在 Windows 发出紧急平仓，先停 VPS Canary 定时任务并确认没有在途执行，再使用获授权且允许该来源 IP 的应急凭据，并选与原仓位一致的配置。
 
 ```powershell
 New-Item -ItemType File -Path .\KILL_SWITCH -Force | Out-Null
-uv run --frozen --no-env-file qc emergency-flatten --config $Cfg --live --i-confirm-live-orders --notify
+Invoke-CanaryWithTemporaryKey -Arguments @('emergency-flatten','--config',$Cfg,'--live','--i-confirm-live-orders')
 ```
 
-**停机后看三处**：BingX 的订单与余额、`logs/live-canary.log` 的退出码、Canary 战报（`reports/live_canary_report.md` 或 `reports/live_canary_s2d_report.md`）。断网中断批次恢复后核对成交，系统按 18 根 4H 风控步冷却（约三天）。低于 $150 走减仓全平并永久停机。高于 $350 冷启动拒绝，运行中限制新增敞口。确认持仓、挂单和停机原因后再恢复。
+停机文件由下一次风控步处理。急需马上平仓时执行全平命令或直接在 BingX 操作，核实挂单和仓位。断网恢复后核对成交，批次冷却为 18 根 4H。低于 $150 的资金保险丝会尝试全平并永久停机。

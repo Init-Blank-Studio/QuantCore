@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$DryRun,
     [switch]$Apply,
     [switch]$EnableLiveOrders,
@@ -7,15 +7,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($EnableLiveOrders) {
+    throw "实盘只在 VPS 运行，见 deploy/VPS_DEPLOY_GUIDE_ZH.md (live orders run on the VPS only)."
+}
 if ($DryRun -and $Apply) {
     throw 'Choose either -DryRun or -Apply.'
 }
 $TaskName = 'QuantCore Live Canary 4H'
 $Repo = Split-Path -Parent $PSScriptRoot
 $Runner = Join-Path $PSScriptRoot 'run_live_canary_silent.vbs'
-$ModeArguments = if ($EnableLiveOrders) { '--live --i-confirm-live-orders' } else { '--no-live' }
 $Arguments = [System.Security.SecurityElement]::Escape(
-    ('//B //Nologo "{0}" {1} --config "{2}" --notify' -f $Runner, $ModeArguments, $Config)
+    ('//B //Nologo "{0}" --no-live --config "{1}" --notify' -f $Runner, $Config)
 )
 $Directory = [System.Security.SecurityElement]::Escape($Repo)
 $UserId = [System.Security.SecurityElement]::Escape(

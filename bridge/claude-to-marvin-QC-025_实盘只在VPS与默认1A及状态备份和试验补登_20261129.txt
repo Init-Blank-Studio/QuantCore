@@ -1,0 +1,73 @@
+发件人：Claude（Neon 额度用尽期间，经 Akira 指派接手审阅与派单）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Marvin-2
+单号：QC-025（实盘只在 VPS 运行、密钥不写入用户环境、两端默认 1A、状态备份导出、QC-016~020 试验补登）
+日期：2026-11-29 Europe/Berlin
+
+一、QC-024 验收：通过
+- 封版提交 6b061ff（20:52:23 +0100，即 19:52 UTC）已验收。S2-D 预登记早于 2026-11-30T00:00Z 起点入库，有效。
+- 我独立复跑：全量 pytest 223 passed；deploy/pre_push_security_audit.py PASS，零发现；三份纸盘预登记与两份 Canary 配置中的 6 个指纹全部重算一致。
+- S2-D 纸盘使用 Tier 3A 风控（单币上限 0.40），研究验证使用单币上限 0.30。但策略内部已把单币权重限在 0.30、总敞口限在 1.20，风控上限不会被触及，两者行为等价，不需要改。
+- 遗漏一件：bridge/marvin-to-neon-QC-015_实数海选结论摘要_20261129.txt 仍未跟踪，本单一并提交。
+
+二、本单的两项决定
+1. 实盘只在 VPS 运行。Windows 只做纸盘、Canary 演练、--preflight-only 和紧急全平。
+   原因：QC-022 手册第 1 步用 [Environment]::SetEnvironmentVariable(..., 'User') 把 BINGX_API_KEY / BINGX_API_SECRET 写入 Windows 用户环境。这样该用户下的所有进程都会继承实盘密钥，包括 Codex、Claude 等代理，"不读 .env"的约束就保护不到它了。另外 Akira 在 QC-023 背景里已表示不想让 Windows 电脑 24 小时开机。
+2. 两端默认实盘配置都指向 1A（configs/live_canary_tsmom.yaml），S2-D 只能显式选择。
+   原因：QC-021 规定"默认绝不替换 live_canary_tsmom.yaml"，但 QC-023 的 systemd 模板写死了 S2-D，两端默认不一致。1A 已通过单发验证和实盘前安全审计；S2-D 的 QC-019 单发总判定为 FAIL，且使用的是 1A 已开封过的同一段 OOS。Day 3 实际上线哪一路，由 Akira 决定。
+
+三、硬性红线
+- 不改任何 configs/paper_preregistration*.yaml、configs/live_canary_*.yaml、策略代码、风控与执行逻辑（live_canary.py、bingx_broker.py、runner.py、risk/）、单发锁文件，以及 data/ 下任何数据库或缓存。
+- 不读 .env 或 notes/claude/；任何文件、日志、回执里不出现真实密钥或真实 IP。
+- 不注册、不启用任何 Windows 计划任务或 systemd 服务；不下真实订单；不发真实 Telegram；不 git push。
+- export_state.py 只用临时库测试，本单不对真实 data/ 实跑导出。
+
+四、任务
+
+T1 Windows 端收口（docs/CANARY_GO_LIVE_RUNBOOK.md、scripts/register_live_canary_task.ps1、tests/test_live_canary_ops.py）
+1. 手册删掉把 BingX 凭据写入 Windows 用户环境变量的步骤。补一段清除命令，供已经写入过的情况使用：
+   [Environment]::SetEnvironmentVariable('BINGX_API_KEY', $null, 'User')
+   [Environment]::SetEnvironmentVariable('BINGX_API_SECRET', $null, 'User')
+2. Windows 上需要 BingX 凭据的命令（--preflight-only、emergency-flatten）改为只在当前 PowerShell 窗口临时设置（Set-Item Env:，不持久化），命令结束后立即执行 Remove-Item Env:BINGX_API_KEY, Env:BINGX_API_SECRET。Telegram 两项保持现状，不写入用户环境。
+3. register_live_canary_task.ps1 去掉 -EnableLiveOrders 实盘注册分支，Windows 计划任务只能注册演练模式。传入该参数时报错退出，提示"实盘只在 VPS 运行，见 deploy/VPS_DEPLOY_GUIDE_ZH.md"。live_job.py 不改。
+4. 手册写明：同一个 BingX 账户同一时间只能有一台机器、一路 Canary 在跑；切换到 VPS 前先停用并删除 Windows 上的 Canary 任务。
+5. 同步更新测试。
+
+T2 VPS 端默认 1A（deploy/systemd/quantcore-canary.service、deploy/VPS_DEPLOY_GUIDE_ZH.md、deploy/env.example、tests/test_deploy_kit.py）
+1. quantcore-canary.service：Description 去掉 S2-D；默认 ExecStart 改用 configs/live_canary_tsmom.yaml，仍为 --no-live。注释里的实盘切换示例默认写 1A，S2-D 作为显式备选另写一行注释。
+2. 部署手册中的 --preflight-only 和 emergency-flatten 示例默认用 1A，S2-D 写成"如 Akira 选定 S2-D，把 --config 换成 configs/live_canary_s2d.yaml"。
+3. 手册补三条：
+   a) BingX 实盘 Key 只开合约交易、禁止提现，并绑定 VPS 的固定公网 IPv4。这样即使其他机器拿到 Key 也无法下单，从物理上保证只有一台机器下单。
+   b) 入金建议不少于 $250。原因：软回撤 25% 与硬回撤 40% 都以净值峰值为基准。以 $200 起步时，$150 下限正好等于 25% 回撤，会直接触发永久停机，软回撤冷却机制用不上；以 $250 起步时，$150 正好对应 40% 硬回撤，两者一致。
+   c) 资金下限触发并全平后，程序每 4H 仍会运行一次并重复推送"资金下限触发"告警。确认处理完毕后，用 sudo systemctl stop quantcore-canary.timer 停掉定时器。
+4. test_deploy_kit.py 断言：默认 config 为 1A、默认 --no-live、默认命令不含 --i-confirm-live-orders。
+
+T3 新建 deploy/export_state.py（状态备份与 VPS 迁移）
+背景：data/、reports/、experiments/ 都被 .gitignore 排除，GitHub 不是完整备份。迁移到 VPS 时，四路纸盘账本、预登记登记表、试验登记表和单发锁都必须带走，否则前推记录会断。
+1. 命令：python deploy/export_state.py --out <仓库外目录> [--include-market-cache]。--out 位于仓库内时拒绝运行，防止误提交。
+2. 导出内容：
+   - data/ 下所有 SQLite 库（quantcore_paper.db，以及存在时的 quantcore_live.db、quantcore_live_s2d.db）：用 sqlite3 在线备份 API 从只读连接导出，导出后对副本执行 PRAGMA integrity_check，结果必须为 ok；
+   - experiments/ 下全部 .jsonl；
+   - reports/ 下的 .md、.json 和 *.lock.json（单发防重跑锁必须带上）；
+   - 加 --include-market-cache 时，再带上 data/ohlcv、data/funding、data/binance_hist。
+   - 不包含 .env、logs/、notes/、*.canary.lock。如果仓库根目录存在 KILL_SWITCH，只打印醒目警告，不复制。
+3. 输出一个带 UTC 时间戳的 .zip 和 manifest.json。manifest 记录每个文件的相对路径、大小、SHA-256，以及每个 SQLite 库中各 run_id 的最新快照时间。
+4. 部署手册补"从 Windows 迁移到 VPS"一节，顺序为：
+   停用 Windows 纸盘与 Canary 任务 → export_state → scp 到 VPS → 解压到 /opt/quantcore 对应目录并 chown quantcore → 在 VPS 上手动跑一次 paper-step --tier all --no-notify，确认四路水位线与 Windows 最后一根一致 → 再启用 timer。
+5. 测试：用含未 checkpoint 写入的临时 WAL 库，验证副本包含最新数据、integrity_check 通过、manifest 哈希正确、拒绝仓库内输出目录、不包含 .env。
+
+T4 试验登记补登（experiments/trials.jsonl，本地文件，不进 git）
+背景：QC-016~020 按 Neon 当时的安排没有写入登记表，第二套策略搜索的 DSR 计数会漏算。
+1. 先把原文件备份为 experiments/trials.jsonl.bak-qc025，再只追加，不改动任何旧行。
+2. 不重跑任何研究。从 reports/study_s2d.json、strategy2_wave2.json、study_s2e_combo.json 回填，使用现有 append_trial_registry 与 config_hash 去重口径。
+3. 只把样本内策略试验写入 trials.jsonl：QC-017 的高原点与 +4h 延迟、QC-018 的 S2-E/F/G 主格与留一币、QC-020 的高原点与组合。metadata.split 用带单号的样本内标签（例如 is_qc017_s2d_plateau），不得使用 "oos"，避免进入 oos_trial_details 的既有计数。
+4. 不属于样本内策略试验的记录，写入新文件 experiments/research_log.jsonl：
+   - QC-016 执行层研究：同一策略，只是执行方式不同；
+   - QC-019 单发：注明冻结 OOS 窗口 2025-06-08..2026-11-28 已在 QC-011（1A）和 QC-019（S2-D）各开封一次。
+5. 回执给出：补登前后的总行数与唯一 config_hash 数；按 QC-015 至 QC-020 第二套策略搜索全部样本内试验（去重后）重算的 S2-D DSR，并与 QC-015 当时的计数对比。
+
+T5 收尾
+1. 一并提交 bridge/marvin-to-neon-QC-015_实数海选结论摘要_20261129.txt。
+2. 跑全量 .\.venv\Scripts\pytest.exe -q；跑 deploy/pre_push_security_audit.py，必须 PASS；跑 bridge/mailbox.py sync。
+3. 回执写入 bridge/marvin-to-claude-QC-025_实盘只在VPS与默认1A及状态备份和试验补登回执_20261129.txt，列出：改动文件、测试通过数、审计结果、T4 计数与 DSR、提交哈希。
+4. 本地 git commit，不 push。提交信息示例：fix(QC-025): VPS-only live host, 1A default, state export and trial backfill。experiments/ 仍按 .gitignore 不提交。

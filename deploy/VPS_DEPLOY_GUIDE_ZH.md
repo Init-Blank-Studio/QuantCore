@@ -4,7 +4,7 @@
 
 2. **开德国 Ubuntu 24.04 小机。** 在 Hetzner Cloud 选择德国机房和 Ubuntu 24.04，用你手机或电脑的 SSH 公钥开机。用 SSH 登录有 sudo 权限的账户。 [Hetzner Cloud](https://docs.hetzner.com/cloud/servers/getting-started/creating-a-server/)
 
-3. **装 uv，拉代码。** 在 VPS 用 `ssh-keygen -t ed25519` 生成仓库密钥，选用默认路径；把生成的 `.pub` 公钥加为 GitHub 只读 Deploy Key，并核对首次连接的 GitHub SSH 指纹。将下面的 OWNER/REPO 换成你的库名。若从 Windows 接管已有状态，先停旧端，使用一致的 SQLite 备份迁移所需状态到 `/opt/quantcore/data`，同一 Canary 只保留一个写入端。uv 安装路径固定在 `/usr/local/bin`。 [uv 安装参数](https://docs.astral.sh/uv/reference/installer/#unmanaged-installations)
+3. **装 uv，拉代码。** 在 VPS 用 `ssh-keygen -t ed25519` 生成仓库密钥，选用默认路径；把生成的 `.pub` 公钥加为 GitHub 只读 Deploy Key，并核对首次连接的 GitHub SSH 指纹。将下面的 OWNER/REPO 换成你的库名。若从 Windows 接管已有状态，先走下方的迁移步骤。uv 安装路径固定在 `/usr/local/bin`。 [uv 安装参数](https://docs.astral.sh/uv/reference/installer/#unmanaged-installations)
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git curl ca-certificates util-linux
@@ -18,7 +18,7 @@
    sudo -u quantcore env HOME=/var/lib/quantcore UV_CACHE_DIR=/var/lib/quantcore/uv/cache UV_PROJECT_ENVIRONMENT=/var/lib/quantcore/venv /usr/local/bin/uv sync --frozen --no-dev
    ```
 
-4. **分开放密钥。** 参照 `deploy/env.example`。Paper 只填 Telegram 两项，Canary 演练也只填 Telegram。等批准实盘再把禁提现、限制服务器 IP 的 BingX 交易凭据填进 Canary 文件。
+4. **分开放密钥。** 参照 `deploy/env.example`。Paper 只填 Telegram 两项，Canary 演练也只填 Telegram。获批后才在 VPS 的 Canary 文件中加入 BingX 凭据。用专用 Key，只开合约交易，禁止提现，并绑定 VPS 的固定公网 IPv4。同一 BingX 账户同一时间只让一台机器跑一路 Canary。建议入金至少 $250。净值峰值若仍等于起始资金，$200 的 25% 软回撤线恰在 $150。净值一旦跌破 $150，资金保险丝会走全平、永久停机，软回撤冷却的空间很小。$250 时 $150 对应 40% 硬回撤；峰值上升后两条回撤线随之变化。
 
    ```bash
    sudo install -d -m 0700 /etc/quantcore
@@ -28,7 +28,7 @@
    sudoedit /etc/quantcore/paper.env /etc/quantcore/canary.env
    ```
 
-5. **先验收，再开定时；手机 SSH 可停。** 装好 unit 后先检查 `dry_run` 和 `new_fills=[]`，再验证手机收到 Telegram 测试消息。两项通过后开启两个 timer。Paper 每 4 小时 UTC :05，Canary :07；两者共享写锁，遇到重叠会排队。Paper 重启后可补一次，Canary 跳过错过的时段。批准实盘后，按 Canary unit 注释用 `sudo systemctl edit quantcore-canary.service` 写入覆盖项。
+5. **先验收，再开定时；手机 SSH 可停。** 装好 unit 后先检查 `dry_run` 和 `new_fills=[]`，再验证手机收到 Telegram 测试消息。两项通过后开启两个 timer。Paper 每 4 小时 UTC :05，Canary :07；两者共享写锁，遇到重叠会排队。Paper 重启后可补一次，Canary 跳过错过的时段。从 Windows 接管时，先完成下方水位核对，再启用 timer。常规实盘只在 VPS 运行，批准后按 Canary unit 注释用 `sudo systemctl edit quantcore-canary.service` 显式开启，默认 1A。如 Akira 选定 S2-D，把各条命令的 `--config` 换成 `configs/live_canary_s2d.yaml`。实盘预检加 `--live --i-confirm-live-orders` 取代 `--no-live`，保持 `--preflight-only`。预检零下单，会核验并设置单向持仓、全仓、2x 杠杆。
 
    ```bash
    sudo install -m 0644 deploy/systemd/quantcore-{paper,canary}.{service,timer} /etc/systemd/system/
@@ -40,11 +40,21 @@
        -E UV_CACHE_DIR=/var/lib/quantcore/uv/cache -E UV_PROJECT_ENVIRONMENT=/var/lib/quantcore/venv \
        -- /usr/local/bin/uv run --frozen qc "$@"
    }
-   qcrun canary live-step --config configs/live_canary_s2d.yaml --no-live --preflight-only
+   qcrun canary live-step --config configs/live_canary_tsmom.yaml --no-live --preflight-only
    qcrun paper test-telegram
    qcrun canary test-telegram
    sudo systemctl enable --now quantcore-paper.timer quantcore-canary.timer
    systemctl list-timers 'quantcore-*'
    ```
 
-   日志看 `sudo journalctl -u quantcore-canary.service -n 50`。**急停**先执行 `sudo touch /opt/quantcore/KILL_SWITCH && sudo systemctl stop quantcore-canary.timer`。哨兵由程序下一次运行时处理。已有实盘仓位且要马上平仓，用 `systemctl is-active quantcore-canary.service` 确认在途 Canary 服务退出后，重新定义上面的 `qcrun` 并执行 `qcrun canary emergency-flatten --config configs/live_canary_s2d.yaml --live --i-confirm-live-orders --notify`，检查 `flatten_complete=true`。这个命令会提交实盘减仓单。
+   日志看 `sudo journalctl -u quantcore-canary.service -n 50`。**急停**先执行 `sudo touch /opt/quantcore/KILL_SWITCH && sudo systemctl stop quantcore-canary.timer`。哨兵由程序下一次运行时处理。已有实盘仓位且要马上平仓，用 `systemctl is-active quantcore-canary.service` 确认在途 Canary 服务退出后，重新定义上面的 `qcrun` 并执行 `qcrun canary emergency-flatten --config configs/live_canary_tsmom.yaml --live --i-confirm-live-orders --notify`，检查 `flatten_complete=true`。这个命令会提交实盘减仓单。
+
+   资金下限触发并全平后，Canary 每 4H 仍可能重复推送资金下限告警。核实挂单、持仓和停机状态后，用 `sudo systemctl stop quantcore-canary.timer` 停掉定时器。
+
+## 从 Windows 迁移到 VPS
+
+1. 在 Windows 停用纸盘与 Canary 定时任务，删除 Windows Canary 任务并确认没有在途任务。在 VPS 保持 timer 停用。同一个 BingX 账户只由选定的 VPS 实盘实例接管。
+2. 从 Windows 仓库根目录运行 `python deploy/export_state.py --out "$env:USERPROFILE\QuantCore-backups"`，如需带上行情缓存再加 `--include-market-cache`。保管好带 UTC 时间戳的 ZIP 和同目录 `manifest.json`。ZIP 内也有一份清单，包含各账本的最新快照。若导出提示 `KILL_SWITCH` 正启用，在 VPS 按原停机意图单独重建停机文件。
+3. 用 `scp <归档文件> <VPS登录名>@<VPS主机名>:~/` 传 ZIP。在 VPS 先解压到空的临时目录，按清单核对文件大小及 SHA-256，再把其中的 `data/`、`reports/`、`experiments/` 合入 `/opt/quantcore/` 的对应位置。已有目标账本时先备份。用 `sudo chown -R quantcore:quantcore /opt/quantcore/{data,reports,experiments}` 修正实际存在的运行目录归属。
+4. 用清单对照四路水位。最好在下一根 4H 收盘前，用上面定义的 `qcrun paper paper-step --tier all --no-notify` 手动试一次，确认四路最后处理时间与 Windows 一致，尚未开盘的账户仍等待。若已有新收盘，先确认恢复时的原水位一致，再确认手动运行从该水位连续推进。
+5. 确认账本与纸盘报告正确后，再启用 VPS 的 paper 和 Canary timer。Canary 初始是演练，实盘仍需显式批准和双确认。

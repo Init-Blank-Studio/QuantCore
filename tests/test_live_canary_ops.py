@@ -136,13 +136,18 @@ def test_task_preview_is_silent_utc_07_and_dry_by_default(options):
     assert task.find(".//task:LogonTrigger", namespaces=NS) is None
 
 
-def test_alt_preview_only_arms_when_live_orders_flag_is_explicit():
+def test_alt_preview_stays_dry_and_live_switch_is_rejected():
     dry = _preview("-DryRun", "-Config", ALT)
-    assert "--i-confirm-live-orders" not in dry.findtext(".//task:Exec/task:Arguments", namespaces=NS)
-    armed = _preview("-DryRun", "-EnableLiveOrders", "-Config", ALT)
-    assert armed.findtext(".//task:Exec/task:Arguments", namespaces=NS) == (
-        f'//B //Nologo "{RUNNER}" --live --i-confirm-live-orders --config "{ALT}" --notify'
+    args = dry.findtext(".//task:Exec/task:Arguments", namespaces=NS)
+    assert args == f'//B //Nologo "{RUNNER}" --no-live --config "{ALT}" --notify'
+    refused = subprocess.run(
+        [shutil.which("powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-File", str(TASK), "-DryRun", "-EnableLiveOrders", "-Config", ALT],
+        capture_output=True, check=False,
     )
+    assert refused.returncode != 0
+    assert b"deploy/VPS_DEPLOY_GUIDE_ZH.md" in refused.stderr
+    assert b"ExecStart" not in refused.stdout and b"<Task " not in refused.stdout
 
 
 def test_vbs_blocks_unknown_arguments_without_running_a_job():

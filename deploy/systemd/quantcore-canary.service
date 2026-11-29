@@ -1,5 +1,5 @@
 [Unit]
-Description=QuantCore S2-D Canary (dry run by default)
+Description=QuantCore Canary (dry run by default)
 Wants=network-online.target
 After=network-online.target
 
@@ -32,7 +32,10 @@ TimeoutStartSec=20min
 # Paper and Canary refresh the same Parquet cache. Lock even when UTC triggers are offset.
 # Keep this file root:root 0600. PID 1 reads it before dropping privileges.
 EnvironmentFile=/etc/quantcore/canary.env
-ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc live-step --config configs/live_canary_s2d.yaml --no-live --notify
+ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc live-step --config configs/live_canary_tsmom.yaml --no-live --notify
 # For approved live cutover, use a systemctl edit drop-in, reset ExecStart=,
 # and set the new command to the following (remove the leading comment):
+# ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc live-step --config configs/live_canary_tsmom.yaml --live --i-confirm-live-orders --notify
+
+# Explicit S2-D alternative, only when Akira selects it instead of 1A:
 # ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc live-step --config configs/live_canary_s2d.yaml --live --i-confirm-live-orders --notify

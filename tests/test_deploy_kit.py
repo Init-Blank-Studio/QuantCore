@@ -139,7 +139,12 @@ def test_systemd_schedule_and_service_hardening(profile, minute, persistent):
     assert options["ExecStart"].startswith(launcher)
     assert "--i-confirm-live-orders" not in options["ExecStart"]
     assert "--live" not in options["ExecStart"].split()
-    assert "--no-live" in options["ExecStart"] if profile == "canary" else "--tier all" in options["ExecStart"]
+    if profile == "canary":
+        assert "--config configs/live_canary_tsmom.yaml" in options["ExecStart"]
+        assert "--no-live" in options["ExecStart"]
+        assert "--i-confirm-live-orders" not in options["ExecStart"]
+    else:
+        assert "--tier all" in options["ExecStart"]
     if profile == "canary":
         assert any(line.startswith("# ExecStart=" + launcher) and "--i-confirm-live-orders" in line for line in lines)
     assert options["User"] == "quantcore"
