@@ -17,6 +17,7 @@ from quantcore.analytics.metrics import configuration_hash
 from quantcore.data.bingx_feed import BingXFeed
 from quantcore.data.store import ParquetStore
 from quantcore.engine.runner import PortfolioEngine
+from quantcore.execution.bingx_time import bingx_error_summary, sync_bingx_time
 from quantcore.execution.simulated import SimulatedBroker
 from quantcore.ops.state_db import StateDB
 from quantcore.research.tier_comparison import build_tier_specs, tier_configuration
@@ -56,7 +57,7 @@ def _account_fees(exchange: Any, symbols: list[str]) -> dict[str, Any]:
             "rates": selected, "fallback_symbols": [s for s in symbols if s not in selected],
         }
     except Exception as exc:
-        return {"source": "configured_fallback", "error_type": type(exc).__name__}
+        return {"source": "configured_fallback", **bingx_error_summary(exc)}
 
 
 def _key_permissions(exchange: Any) -> dict[str, Any] | str:
@@ -72,10 +73,15 @@ def _key_permissions(exchange: Any) -> dict[str, Any] | str:
             "enableWithdrawals", "enableReading", "enableFutures",
             "enableSpotAndMarginTrading", "ipRestrict",
         ) if isinstance(data.get(field), bool)}
-    except (ccxt.NotSupported, ccxt.NotImplemented, ccxt.BadRequest):
+    except (ccxt.NotSupported, NotImplementedError):
         return "unavailable_via_api"
+    except ccxt.BadRequest as exc:
+        error = bingx_error_summary(exc)
+        if error.get("bingx_code") in {100400, 100404}:
+            return "unavailable_via_api"
+        return {"status": "query_failed", **error}
     except Exception as exc:
-        return {"status": "query_failed", "error_type": type(exc).__name__}
+        return {"status": "query_failed", **bingx_error_summary(exc)}
 
 
 def check_bingx_account_readonly(env_path: Path = Path(".env")) -> dict[str, Any]:
@@ -95,11 +101,18 @@ def check_bingx_account_readonly(env_path: Path = Path(".env")) -> dict[str, Any
     for market_type in ("spot", "swap"):
         exchange = ccxt.bingx({
             "apiKey": api_key, "secret": api_secret, "enableRateLimit": True,
-            "timeout": 15000, "options": {"defaultType": market_type}, "verbose": False,
+            "timeout": 15000, "verbose": False,
+            "options": {"defaultType": market_type, "adjustForTimeDifference": True},
         })
         symbols = [s + ":USDT" for s in pairs] if market_type == "swap" else pairs
         entry: dict[str, Any] = {"ok": True}
         errors = {}
+        try:
+            sync_bingx_time(exchange)
+        except Exception as exc:
+            entry["time_sync"] = {"ok": False, **bingx_error_summary(exc)}
+        else:
+            entry["time_sync"] = {"ok": True}
         try:
             balance = exchange.fetch_balance()
             entry["nonzero_balances"] = {
@@ -107,7 +120,7 @@ def check_bingx_account_readonly(env_path: Path = Path(".env")) -> dict[str, Any
                 if amount is not None and abs(float(amount)) > 1e-8
             }
         except Exception as exc:
-            errors["balances"] = type(exc).__name__
+            errors["balances"] = bingx_error_summary(exc)
 
         entry["fees"] = _account_fees(exchange, symbols)
         if entry["fees"]["source"] != "account":
@@ -125,14 +138,14 @@ def check_bingx_account_readonly(env_path: Path = Path(".env")) -> dict[str, Any
                     if abs(float(position.get("contracts") or 0)) > 1e-12
                 ]
             except Exception as exc:
-                errors["positions"] = type(exc).__name__
+                errors["positions"] = bingx_error_summary(exc)
             try:
                 markets = exchange.load_markets()
                 entry["market_status"] = {
                     symbol: markets.get(symbol, {}).get("active") for symbol in symbols
                 }
             except Exception as exc:
-                errors["markets"] = type(exc).__name__
+                errors["markets"] = bingx_error_summary(exc)
             result["key_permissions"] = _key_permissions(exchange)
             if isinstance(result["key_permissions"], dict) and result["key_permissions"].get("enableWithdrawals"):
                 result["warnings"].append("WARNING: withdrawal permission is enabled on the current API key.")
@@ -174,6 +187,7 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         is_swap=spec["is_swap"], default_funding_rate_8h=spec["costs"].funding_rate_8h_default,
     )
     processed = 0
+    halt_triggered = False
     missing = []
     blocked_at = None
     for timestamp in pd.date_range(next_bar, latest, freq=BAR):
@@ -184,14 +198,19 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         opens = {s: float(prices[s].at[timestamp, "open"]) for s in spec["symbols"]}
         closes = {s: float(prices[s].at[timestamp, "close"]) for s in spec["symbols"]}
         histories = {s: prices[s].loc[:timestamp].tail(300) for s in spec["symbols"]}
-        engine.step_bar(
+        was_halted = engine.risk_manager.halted
+        was_permanent = engine.risk_manager.permanent_halt
+        snapshot = engine.step_bar(
             bar_ts=timestamp, open_prices=opens, close_prices=closes, causal_history=histories,
             funding_rates={s: rates.get(s, {}).get(timestamp, engine.default_funding_rate_8h) for s in closes},
             persist_paper_fills=True,
         )
+        halt_triggered |= (snapshot.halted and not was_halted) or (
+            engine.risk_manager.permanent_halt and not was_permanent
+        )
         processed += 1
     return {"tier_id": spec["id"], "bars_processed": processed, "missing_symbols": missing,
-            "blocked_at_utc": blocked_at}
+            "blocked_at_utc": blocked_at, "halt_triggered": halt_triggered}
 
 
 def _paper_report(db, btc, latest, report_path, updates):
@@ -229,6 +248,11 @@ def _paper_report(db, btc, latest, report_path, updates):
             "last_processed_close_utc": (last_ts + BAR).isoformat(),
             "equity_usd": round(equity, 2), "cash_usd": round(cash, 2),
             "gross_exposure": gross, "net_exposure": net, "halted": bool(halted),
+            "drawdown_pct": drawdown,
+            "daily_change_pct": (
+                equity / ledger["day_start_equity_usd"] - 1
+                if ledger.get("day_start_equity_usd", 0) > 0 else None
+            ),
             "total_fills_for_tier": rows["total_fills"],
             "total_fills_in_db": db.count_fills(),
             "next_bar_target_weights": {

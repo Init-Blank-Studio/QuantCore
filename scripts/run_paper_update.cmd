@@ -8,5 +8,5 @@ if not defined QUANTCORE_UV_EXE (
         set "QUANTCORE_UV_EXE=uv.exe"
     )
 )
-"%QUANTCORE_UV_EXE%" run python -m quantcore.ops.paper_job
+"%QUANTCORE_UV_EXE%" run python -m quantcore.ops.paper_job --notify
 exit /b %errorlevel%

@@ -5,13 +5,17 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, call
+from urllib.parse import parse_qs, urlsplit
 
+import ccxt
 import pytest
 
 from quantcore.core.ledger import PortfolioLedger
 from quantcore.core.types import OrderIntent, OrderSide, VenueCostConfig, make_client_order_id
 from quantcore.execution.base import ReconciliationError
 from quantcore.execution.bingx_broker import BingXBroker
+from quantcore.execution.bingx_time import sync_bingx_time
 from quantcore.ops.state_db import StateDB
 
 
@@ -73,6 +77,45 @@ class FakeBingXExchange:
             if abs(qty) > 1e-12:
                 out.append({"symbol": sym, "contracts": abs(qty), "side": "long" if qty > 0 else "short"})
         return out
+
+
+def test_installed_ccxt_signer_uses_calibrated_timestamp(monkeypatch):
+    exchange = ccxt.bingx({
+        "apiKey": "synthetic-key", "secret": "synthetic-secret",
+        "options": {"adjustForTimeDifference": True},
+    })
+    monkeypatch.setattr(exchange, "milliseconds", lambda: 1_700_000_020_000)
+    monkeypatch.setattr(exchange, "fetch_time", lambda params: 1_700_000_000_000)
+    sync_bingx_time(exchange)
+    assert exchange.options["timeDifference"] == 20_000
+    signed_request = exchange.sign("user/balance", ["swap", "v2", "private"])
+    assert parse_qs(urlsplit(signed_request["url"]).query)["timestamp"] == ["1700000000000"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_bingx_broker_syncs_before_first_private_request(monkeypatch, caplog, fails):
+    exchange = Mock()
+    exchange.load_time_difference.side_effect = (
+        [ccxt.RequestTimeout("synthetic-secret"), 5000] if fails else [5000]
+    )
+    exchange.fetch_balance.return_value = {"total": {"USDT": 1000.0}}
+    exchange.fetch_positions.return_value = []
+    factory = Mock(return_value=exchange)
+    monkeypatch.setattr(ccxt, "bingx", factory)
+    kwargs = dict(state_db=Mock(), run_id="test", costs=VenueCostConfig())
+    dry = BingXBroker(**kwargs)
+    assert dry.reconcile(PortfolioLedger(1000), {}).ok
+    exchange.load_time_difference.assert_not_called()
+
+    live = BingXBroker(**kwargs, live=True, confirm_live=True, api_key="synthetic-key", api_secret="synthetic-secret")
+    assert factory.call_args.args[0]["options"] == {"defaultType": "swap", "adjustForTimeDifference": True}
+    assert live.reconcile(PortfolioLedger(1000), {}).ok
+    assert exchange.method_calls[:3] == [call.load_time_difference(), call.fetch_balance(), call.fetch_positions()]
+    assert live.reconcile(PortfolioLedger(1000), {}).ok
+    assert exchange.load_time_difference.call_count == (2 if fails else 1)
+    assert ("RequestTimeout" in caplog.text) == fails
+    assert "synthetic-secret" not in caplog.text
+    exchange.create_order.assert_not_called()
 
 
 def test_bingx_broker_defaults_to_dry_run_and_recovers_crash_without_duplicate_order(tmp_path: Path) -> None:

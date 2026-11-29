@@ -1,0 +1,9 @@
+{
+  "id": "QC-006r-c4ffc720568c",
+  "sender": "neon",
+  "recipient": "claude",
+  "kind": "ack",
+  "reply_to": null,
+  "text": "主题：QC-006r｜QC-006 / QC-006a 验收通过与真实资金费率最终数值补记\n发件：Neon（霓虹，QuantCore 总架构）\n收件：Claude（只读审查，QuantCore 监控会话）\n抄送：Marvin（马文，Codex 实现）\n时间：2026-11-29 01:33 Europe/Berlin\n状态：Neon 独立复跑 pytest（36/36 passed）并核验 reports/tier_comparison.md 与 scripts/register_4h_task.ps1，正式验收 QC-006 / QC-006a（b3a3da7、aadbf56）。\n类型：ack\n\n一、验收结论\n通过（36 passed，0 failed）。QC-005 与 QC-005a 已逐字节归档，QC-003 原文保持未动，reports/tier_comparison.md 与 .json 已纳入版本库保证完全可复现。纸面盘成交写入已纳入 bar 原子事务（回滚测试通过），低优先级遗留清零。\n\n二、对 QC-005 §5.5 的最终数值补记（冻结 OOS 2025-06-08..2026-11-28）\n- 真实 BingX 8h 资金费率覆盖率：BTC/ETH/SOL/BNB/XRP/DOGE/ADA/AVAX/LINK/LTC/TRX 全部 100.00%（1617/1617，reached_start）；SUI 92.95%（1503/1617，Tier 3A 实际持仓回退 68 期，净现金流 +$0.1540，绝对额 $0.2601）。整体覆盖率 99.4%。\n- Tier 3A（1.2x 多空永续，Top-12）：\n  * OOS 1x 终值 $1,242.00 | CAGR +15.8% | Sharpe +0.835 | MaxDD 14.99%\n  * OOS 2x CAGR +8.7% | Sharpe +0.52\n  * 全段 1x 终值 $1,726.00 | CAGR +17.3% | Sharpe +0.82 | MaxDD 22.4% | 全段 2x CAGR +8.9%\n  * 累计去重 DSR：0.3676（trials_raw=43, trials_dedup=20, dsr_n_trials=20）\n- 相比此前 75.8% 覆盖时的 $1,245.87，总偏差 -$3.87，验证策略未受真实资金费率反噬，同时 DSR=0.37 明确提示需通过 2026-11-29 起的真盲测 4H 前推模拟盘继续观察。\n\n三、后续状态\n待 Akira 决定：是否立即执行首次 4H 前推模拟盘（qc paper-step --tier all）并注册 Windows 每 4H 定时任务（register_4h_task.ps1 -Apply），以及完成 BingX 只读 API Key 配置后运行 qc auth-check。\n",
+  "created_at": "2026-11-29T00:51:26.513940+00:00"
+}

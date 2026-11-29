@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from quantcore.data.bingx_probe import probe_bingx
+from quantcore.ops.alerts import format_paper_alert, send_telegram_message
 from quantcore.ops.live_runner import check_bingx_account_readonly, run_paper_update
 from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
@@ -50,13 +51,30 @@ def cmd_auth_check() -> None:
         console.print(warning, style="bold red", markup=False)
 
 
+@app.command("test-telegram")
+def cmd_test_telegram() -> None:
+    """Send a connectivity test without account information."""
+    result = send_telegram_message("QuantCore Telegram connectivity test.")
+    console.print_json(data=result)
+    if not result["sent"]:
+        raise typer.Exit(code=1)
+
+
 @app.command("paper-step")
-def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap") -> None:
+def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap", notify: bool = False) -> None:
     """Advance a registered paper tier or both tiers (--tier all) using closed UTC bars."""
-    res = run_paper_update(tier_id=tier)
+    try:
+        res = run_paper_update(tier_id=tier)
+    except Exception as exc:
+        if notify:
+            console.print_json(data=send_telegram_message(format_paper_alert({"error_type": type(exc).__name__})))
+        raise
     console.print_json(data=res)
     updates = res["tiers"].values() if tier == "all" else (res,)
-    if any(update["blocked_at_utc"] for update in updates):
+    blocked = any(update["blocked_at_utc"] for update in updates)
+    if notify and (blocked or any(update["bars_processed"] or update["halt_triggered"] for update in updates)):
+        console.print_json(data=send_telegram_message(format_paper_alert(res)))
+    if blocked:
         raise typer.Exit(code=2)
 
 

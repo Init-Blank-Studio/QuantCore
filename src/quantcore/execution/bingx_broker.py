@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import ccxt
@@ -9,6 +10,7 @@ import ccxt
 from quantcore.core.ledger import PortfolioLedger
 from quantcore.core.types import Fill, OrderIntent, OrderStatus, VenueCostConfig
 from quantcore.execution.base import BrokerAdapter, ReconciliationError, ReconciliationReport
+from quantcore.execution.bingx_time import bingx_error_summary, sync_bingx_time
 from quantcore.ops.state_db import StateDB
 
 
@@ -55,10 +57,24 @@ class BingXBroker(BrokerAdapter):
                     "secret": api_secret,
                     "enableRateLimit": True,
                     "timeout": 20000,
-                    "options": {"defaultType": "swap" if is_swap else "spot"},
+                    "options": {
+                        "defaultType": "swap" if is_swap else "spot",
+                        "adjustForTimeDifference": True,
+                    },
+                    "verbose": False,
                 }
             )
         self._markets_loaded = False
+        self._time_sync_pending = exchange is None and not self.dry_run
+
+    def _ensure_time_sync(self) -> None:
+        if self._time_sync_pending:
+            try:
+                sync_bingx_time(self.exchange)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("BingX time sync failed: %s", bingx_error_summary(exc))
+            else:
+                self._time_sync_pending = False
 
     def _ensure_markets(self) -> None:
         if not self._markets_loaded:
@@ -109,6 +125,7 @@ class BingXBroker(BrokerAdapter):
             return fill
 
         # 2. Live execution path
+        self._ensure_time_sync()
         self._ensure_markets()
 
         # Check whether an earlier attempt before a crash already landed on BingX
@@ -199,6 +216,7 @@ class BingXBroker(BrokerAdapter):
                 mismatched_positions={},
             )
 
+        self._ensure_time_sync()
         bal = self.exchange.fetch_balance()
         usdt_total = float((bal.get("total") or {}).get("USDT") or 0.0)
         venue_positions: dict[str, float] = {}

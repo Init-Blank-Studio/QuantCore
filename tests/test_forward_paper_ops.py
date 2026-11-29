@@ -19,7 +19,11 @@ def test_read_only_account_report_uses_mock_clients(monkeypatch):
     monkeypatch.delenv("BINGX_API_SECRET", raising=False)
     spot, swap = Mock(), Mock()
     spot.has = {"fetchTradingFees": True}
-    spot.fetch_balance.side_effect = ccxt.NetworkError("synthetic-key synthetic-secret")
+    spot.load_time_difference.side_effect = ccxt.RequestTimeout("synthetic-time-url")
+    spot.fetch_balance.side_effect = ccxt.BadRequest(
+        'https://example.invalid/?signature=synthetic-signature bingx '
+        '{"code":109400,"msg":"synthetic-key synthetic-secret"}'
+    )
     spot.fetch_trading_fees.return_value = {
         symbol: {"maker": 0.001, "taker": 0.002}
         for symbol in ("BTC/USDT", "ETH/USDT", "SOL/USDT")
@@ -38,7 +42,9 @@ def test_read_only_account_report_uses_mock_clients(monkeypatch):
     monkeypatch.setattr(live_runner.ccxt, "bingx", factory)
 
     result = live_runner.check_bingx_account_readonly()
-    assert result["spot"]["errors"] == {"balances": "NetworkError"}
+    assert result["spot"]["errors"] == {"balances": {"error_type": "BadRequest", "bingx_code": 109400}}
+    assert result["spot"]["time_sync"] == {"ok": False, "error_type": "RequestTimeout"}
+    assert result["swap"]["time_sync"] == {"ok": True}
     assert result["spot"]["fees"]["source"] == "account"
     assert result["swap"]["fees"]["source"] == "configured_fallback"
     assert result["swap"]["nonzero_balances"] == {"USDT": 120.0}
@@ -47,16 +53,30 @@ def test_read_only_account_report_uses_mock_clients(monkeypatch):
     assert result["key_permissions"] == {"enableWithdrawals": True}
     assert result["warnings"]
     assert "synthetic-" not in str(result)
-    for client in (spot, swap):
+    for client, market_type, factory_call in zip((spot, swap), ("spot", "swap"), factory.call_args_list):
+        assert factory_call.args[0]["options"] == {
+            "defaultType": market_type, "adjustForTimeDifference": True,
+        }
+        assert client.method_calls[:2] == [call.load_time_difference(), call.fetch_balance()]
         client.create_order.assert_not_called()
         client.cancel_order.assert_not_called()
         client.set_leverage.assert_not_called()
         client.withdraw.assert_not_called()
     spot.fetch_trading_fees.assert_called_once_with()
     assert live_runner._key_permissions(object()) == "unavailable_via_api"
+    swap.account_v1_private_get_account_apipermissions.side_effect = ccxt.BadRequest(
+        'bingx {"code":109400,"msg":"synthetic-secret"}'
+    )
+    assert live_runner._key_permissions(swap) == {
+        "status": "query_failed", "error_type": "BadRequest", "bingx_code": 109400,
+    }
 
 
 def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from quantcore.ops import cli
+
     start = pd.Timestamp("2026-11-29T00:00:00Z")
     available = {"end": start}
     exchange = Mock()
@@ -82,11 +102,26 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     )
     first = live_runner.run_paper_update(**opts, now_utc=start + live_runner.BAR)
     assert [t["bars_processed"] for t in first["tiers"].values()] == [1, 1]
+    assert all(t["daily_change_pct"] == 0.0 and t["drawdown_pct"] == 0.0 for t in first["tiers"].values())
     available["end"] = start + 4 * live_runner.BAR  # The final candle is still open.
-    second = live_runner.run_paper_update(**opts, now_utc=start + 4 * live_runner.BAR)
-    assert [t["bars_processed"] for t in second["tiers"].values()] == [3, 3]
-    third = live_runner.run_paper_update(**opts, now_utc=start + 4 * live_runner.BAR)
-    assert [t["bars_processed"] for t in third["tiers"].values()] == [0, 0]
+    monkeypatch.setattr(cli, "run_paper_update", lambda tier_id: live_runner.run_paper_update(
+        **(opts | {"tier_id": tier_id}), now_utc=start + 4 * live_runner.BAR,
+    ))
+    send = Mock(return_value={"sent": True})
+    monkeypatch.setattr(cli, "send_telegram_message", send)
+    command = ["paper-step", "--tier", "all", "--notify"]
+    runner = CliRunner()
+    second = runner.invoke(cli.app, command)
+    assert second.exit_code == 0, second.exception
+    assert second.output.count('"bars_processed": 3') == 2
+    send.assert_called_once()
+    alert = send.call_args.args[0]
+    assert all(tier in alert for tier in live_runner.PAPER_TIERS)
+    assert all(field in alert for field in ("Equity", "UTC day", "Gross", "Net", "Drawdown", "Circuit breaker"))
+    third = runner.invoke(cli.app, command)
+    assert third.exit_code == 0, third.exception
+    assert third.output.count('"bars_processed": 0') == 2
+    send.assert_called_once()
     exchange.create_order.assert_not_called()
     with_report = opts["report_path"].read_text(encoding="utf-8")
     assert "Client order ID" in with_report and "2026-11-29 16:00" in with_report

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from datetime import datetime, timezone
 import msvcrt
 import os
@@ -9,7 +10,7 @@ from pathlib import Path
 import subprocess
 
 
-def main() -> int:
+def main(notify: bool = False) -> int:
     logs = Path("logs")
     logs.mkdir(exist_ok=True)
     with (logs / "paper-update.lock").open("a+b") as lock:
@@ -24,11 +25,12 @@ def main() -> int:
                 timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 log.write(f"[{timestamp}] {message}\n".encode("utf-8"))
 
-            write_event("Starting uv run qc paper-step --tier all")
+            args = ["run", "qc", "paper-step", "--tier", "all", "--notify" if notify else "--no-notify"]
+            write_event(f"Starting uv {' '.join(args)}")
             try:
                 uv = os.environ.get("QUANTCORE_UV_EXE", "uv")
                 with subprocess.Popen(
-                    [uv, "run", "qc", "paper-step", "--tier", "all"],
+                    [uv, *args],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace",
                     env={**os.environ, "PYTHONUTF8": "1"},
@@ -44,4 +46,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--notify", action="store_true")
+    raise SystemExit(main(notify=parser.parse_args().notify))
