@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -254,7 +255,8 @@ def test_live_only_steps_latest_closed_bar_and_is_idempotent(workspace):
     assert first["bars_processed"] == 1 and again["bars_processed"] == 0
     assert venue.create_order.call_count == 1
     assert first["live_vs_paper_gap"] is None
-    assert Path(options["config_path"].parent / "live_canary_report.md").is_file()
+    report = (options["config_path"].parent / "live_canary_report.md").read_text(encoding="utf-8")
+    assert "容差 $" in report
     db = StateDB(db_path)
     try:
         rows = db.conn.execute("SELECT bar_ts FROM processed_bars ORDER BY bar_ts").fetchall()
@@ -560,3 +562,17 @@ def test_canary_preflight_help_discloses_account_mode_changes():
     assert result.exit_code == 0, result.output
     assert "2x" in result.output
     assert "不下单" in result.output or "Places no orders" in result.output
+
+
+def test_reconciliation_discloses_effective_tolerance(adapter):
+    broker, venue = adapter
+    venue.equity = 253
+    ledger = PortfolioLedger(250)
+
+    with pytest.raises(ReconciliationError, match=r"effective tolerance 2\.00 USD"):
+        broker.reconcile(ledger, {}, tolerance_usd=2, tolerance_pct=0)
+
+    report = broker.reconcile(ledger, {}, tolerance_usd=2, tolerance_pct=0.015)
+    assert report.effective_tolerance_usd == 3.75
+    summary = {"timestamp_utc": NOW.isoformat(), "dry_run": False, "reconciliation": asdict(report)}
+    assert "对账：正常（差额 $3.00 / 容差 $3.75）" in format_live_canary_alert(summary)

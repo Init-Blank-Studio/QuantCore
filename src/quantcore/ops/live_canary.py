@@ -21,7 +21,7 @@ from quantcore.core.types import OrderIntent, OrderSide, OrderStatus, Position, 
 from quantcore.data.bingx_feed import BingXFeed
 from quantcore.data.store import ParquetStore
 from quantcore.engine.runner import PortfolioEngine
-from quantcore.execution.base import ReconciliationError
+from quantcore.execution.base import ReconciliationError, ReconciliationReport
 from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
 from quantcore.ops.state_db import StateDB
 from quantcore.risk.manager import RiskManager
@@ -57,6 +57,7 @@ class CanaryConfig(BaseModel):
     position_mode: str
     require_withdrawals_disabled: bool
     reconcile_tolerance_usd: float = Field(gt=0, le=2)
+    reconcile_tolerance_pct: float = Field(default=0.015, ge=0, le=1)
 
 
 def _load_plan(config_path, universe_path, paper_db_path):
@@ -233,22 +234,25 @@ class CanaryJournal:
             fill_price=price, fee_usd=fee, reason=reason,
         )
 
-    def recover(self, engine, broker, marks, tolerance):
+    def recover(self, engine, broker, marks, config) -> ReconciliationReport | None:
         payload = self.read()
         if not payload:
-            return False
+            return None
         timestamp = pd.Timestamp(payload["timestamp"]).to_pydatetime()
         kind = payload["kind"]
         if kind == "bar" and self.db.is_bar_processed(self.run_id, timestamp):
             with self.db.conn:
                 self.clear()
-            return False
+            return None
         if kind == "emergency":
             engine.ledger.load_state_dict(payload["ledger"])
             engine.risk_manager.permanent_halt = True
         engine.ledger.cash_usd += payload.get("cash_adjustment", 0.0)
         if payload.get("funding"):
-            engine.ledger.apply_funding(payload["funding_prices"], payload["funding"])
+            engine.ledger.apply_funding(
+                payload["funding_prices"], payload["funding"],
+                estimated_symbols=set(payload.get("estimated_funding_symbols", payload["funding"])),
+            )
         for cid, symbol, side, qty, price, status, reason in self.orders(timestamp):
             intent = OrderIntent(client_order_id=cid, symbol=symbol, side=side, qty=qty,
                                  decision_price=price, timestamp=timestamp, reason=reason)
@@ -256,7 +260,7 @@ class CanaryJournal:
                 broker.recover_pending(intent, engine.ledger)
             elif status == OrderStatus.FILLED.value:
                 self._apply_stored_fill(engine.ledger, intent)
-        broker.reconcile(engine.ledger, marks, tolerance_usd=tolerance)
+        reconciliation = _reconcile(config, broker, engine.ledger, marks)
         engine.pending_targets = {}
         engine.risk_manager.halted = True
         engine.risk_manager.halt_reason = "Canary interrupted batch recovered; no missed intents resent"
@@ -277,7 +281,7 @@ class CanaryJournal:
             else:
                 engine.risk_manager.halt_reason = payload.get("halt_reason") or engine.risk_manager.halt_reason
             self.persist_emergency(engine, timestamp)
-        return True
+        return reconciliation
 
     def persist_emergency(self, engine, timestamp):
         with self.db.conn:
@@ -287,6 +291,13 @@ class CanaryJournal:
                 commit=False,
             )
             self.clear()
+
+
+def _reconcile(config, broker, ledger, prices, **kwargs):
+    return broker.reconcile(
+        ledger, prices, tolerance_usd=config.reconcile_tolerance_usd,
+        tolerance_pct=config.reconcile_tolerance_pct, **kwargs,
+    )
 
 
 def _guard_open_orders(broker):
@@ -418,7 +429,7 @@ def _flatten_locked(config, engine, journal, broker, marks, now, reason, *, acco
                 fills.append(fill)
     reconciliation = None
     if not broker.dry_run:
-        reconciliation = broker.reconcile(engine.ledger, marks, tolerance_usd=config.reconcile_tolerance_usd)
+        reconciliation = _reconcile(config, broker, engine.ledger, marks)
     complete = not any(abs(position.qty) > 1e-12 for position in engine.ledger.positions.values())
     if capital_fuse and complete:
         engine.risk_manager.halt_reason = FLOOR_HALT_REASON
@@ -506,13 +517,13 @@ def run_live_canary_step(
             if payload := journal.read():
                 resume_symbols = set(symbols) | engine.ledger.positions.keys() | checked.get("venue_positions", {}).keys()
                 resume_marks = broker.quote_marks(sorted(resume_symbols)) if is_live else payload["closes"]
-                if journal.recover(engine, broker, resume_marks, config.reconcile_tolerance_usd):
+                if recovery := journal.recover(engine, broker, resume_marks, config):
                     if is_live:
                         account = broker.live_account(resume_marks)
                         if account[0] < config.min_capital_usd and account[1]:
                             return _flatten_below_floor(config, engine, journal, broker, now, account, resume_marks)
                     summary = _summary(
-                        config, broker, engine, resume_marks, latest, 0, engine.ledger.fills,
+                        config, broker, engine, resume_marks, latest, 0, engine.ledger.fills, recovery,
                         recovered_interrupted_batch=True, live_vs_paper_gap=None,
                         capital_floor_triggered=bool(payload.get("capital_fuse")),
                     )
@@ -535,12 +546,12 @@ def run_live_canary_step(
                     return _flatten_below_floor(config, engine, journal, broker, now, account, opens)
             cash_before = engine.ledger.cash_usd
             if is_live:
-                reconciliation = broker.reconcile(
-                    engine.ledger, opens, tolerance_usd=config.reconcile_tolerance_usd,
+                reconciliation = _reconcile(
+                    config, broker, engine.ledger, opens,
                     venue_account=account, cash_rebase_above=config.max_capital_usd,
                 )
             else:
-                reconciliation = broker.reconcile(engine.ledger, opens, tolerance_usd=config.reconcile_tolerance_usd)
+                reconciliation = _reconcile(config, broker, engine.ledger, opens)
             cash_adjustment = engine.ledger.cash_usd - cash_before
             cap_active = is_live and reconciliation.venue_equity_usd > config.max_capital_usd
             _, previous = db.paper_bar_range(broker.run_id)
@@ -554,6 +565,7 @@ def run_live_canary_step(
                     "kind": "bar", "timestamp": latest.isoformat(), "closes": closes,
                     "funding_prices": opens, "funding": rates if latest == latest.floor("8h") else {},
                     "cash_adjustment": cash_adjustment,
+                    "estimated_funding_symbols": sorted(set(opens) - observed.keys()),
                 })
                 _execute_closed_bar(
                     engine, broker, latest, opens, closes, history, observed, minimums,
@@ -607,7 +619,7 @@ def emergency_flatten_canary(
                     symbol: float(store.load_ohlcv("bingx", symbol, "4h").iloc[-1]["close"])
                     for symbol in engine.ledger.positions
                 }
-            journal.recover(engine, broker, marks, config.reconcile_tolerance_usd)
+            journal.recover(engine, broker, marks, config)
             account = broker.live_account(marks) if is_live else None
             return _flatten_locked(
                 config, engine, journal, broker, marks, now, "Canary emergency flatten; manual reset required",

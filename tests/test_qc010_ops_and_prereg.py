@@ -12,6 +12,8 @@ import yaml
 
 from quantcore.analytics.attribution import bar_price_pnl, equal_weight_daily_returns
 from quantcore.analytics.metrics import configuration_hash
+from quantcore.core.ledger import PortfolioLedger
+from quantcore.core.types import Position
 from quantcore.data import bingx_feed
 from quantcore.ops import live_runner
 from quantcore.ops.alerts import format_paper_alert
@@ -124,6 +126,7 @@ def test_default_registrations_and_1a_forward_window(tmp_path, monkeypatch):
     sync = Mock()
     monkeypatch.setattr(live_runner.BingXFeed, "sync_ohlcv", sync)
     monkeypatch.setattr(live_runner.ParquetStore, "load_funding", lambda *args: None)
+    monkeypatch.setattr(live_runner.BingXFeed, "sync_recent_funding", lambda *args, **kwargs: 0)
     grid = pd.date_range(START - 362 * live_runner.BAR, START + 2 * live_runner.BAR, freq="4h")
     marks = pd.Series(range(100, 100 + len(grid)), dtype=float)
     frame = pd.DataFrame({"timestamp": grid, "open": marks, "close": marks + 0.5})
@@ -189,3 +192,104 @@ def test_default_registrations_and_1a_forward_window(tmp_path, monkeypatch):
         extra_registration_paths=(candidate_path,),
     )
     assert registered["bars_processed"] == 0
+
+
+def test_recent_funding_merges_one_page_and_keeps_only_settlements(tmp_path, monkeypatch):
+    store = bingx_feed.ParquetStore(tmp_path)
+    feed = bingx_feed.BingXFeed(store)
+    symbol = "BTC/USDT:USDT"
+    first, second, third = pd.date_range("2025-06-01", periods=3, freq="8h", tz="UTC")
+    store.save_funding("bingx", symbol, pd.DataFrame({
+        "timestamp": [first, second], "funding_rate": [0.001, 0.003],
+    }))
+    page = Mock(return_value=[
+        {"timestamp": second.value // 1_000_000, "fundingRate": 0.002},
+        {"timestamp": third.value // 1_000_000, "fundingRate": 0.0},
+        {"timestamp": third.value // 1_000_000 + 1, "fundingRate": 0.004},
+        {"timestamp": (third + pd.Timedelta(hours=8)).value // 1_000_000, "fundingRate": "NaN"},
+        {"timestamp": None, "fundingRate": 0.005},
+    ])
+    monkeypatch.setattr(feed, "ensure_markets", Mock())
+    monkeypatch.setattr(feed, "_fetch_funding_page", page)
+
+    assert feed.sync_recent_funding(symbol) == 3
+    page.assert_called_once_with(symbol, 20, end=None)
+    cached = store.load_funding("bingx", symbol)
+    assert cached["timestamp"].tolist() == [first, second, third]
+    assert cached["funding_rate"].tolist() == [0.001, 0.002, 0.0]
+
+
+def test_paper_funding_discloses_refresh_fallback_and_persists_counts(tmp_path, monkeypatch, capsys):
+    universe_path = ROOT / "configs" / "universe.yaml"
+    registration = ROOT / live_runner.DEFAULT_REGISTRATION_PATHS[1]
+    registration_before = registration.read_bytes()
+    plan = live_runner._paper_plan(universe_path, registration)
+    symbols = plan.specs[NEW_TIER]["symbols"]
+    observed, estimated = symbols[:2]
+    db_path = tmp_path / "paper.db"
+    report_path = tmp_path / "forward_paper_report.md"
+    first = START + 2 * live_runner.BAR
+    second = first + 2 * live_runner.BAR
+    frame = pd.DataFrame({
+        "timestamp": pd.date_range(START - 362 * live_runner.BAR, second, freq="4h"),
+        "open": 100.0, "close": 100.0,
+    })
+    cached_rates = pd.DataFrame({"timestamp": [first, second], "funding_rate": [0.0, 0.0]})
+
+    def refresh(feed, symbol, *, limit):
+        if symbol == estimated:
+            raise ccxt.RequestTimeout("injected network failure")
+        return len(cached_rates)
+
+    refresh_mock = Mock(side_effect=refresh)
+    monkeypatch.setattr(live_runner.BingXFeed, "sync_ohlcv", Mock())
+    monkeypatch.setattr(live_runner.BingXFeed, "sync_recent_funding",
+                        lambda feed, symbol, **kwargs: refresh_mock(feed, symbol, **kwargs))
+    monkeypatch.setattr(live_runner.ParquetStore, "load_ohlcv", lambda *args: frame)
+    monkeypatch.setattr(live_runner.ParquetStore, "load_funding",
+                        lambda store, venue, symbol: cached_rates if symbol in (observed, estimated) else None)
+    monkeypatch.setattr(MultiSpeedTSMOMStrategy, "compute_targets",
+                        lambda *args: {observed: 0.1, estimated: 0.1})
+
+    ledger = PortfolioLedger(1000)
+    ledger.cash_usd = 800
+    for symbol in (observed, estimated):
+        ledger.positions[symbol] = Position(symbol=symbol, qty=1, avg_entry_price=100)
+    old_state = ledger.to_state_dict()
+    del old_state["funding_observed_settlements"]
+    del old_state["funding_estimated_settlements"]
+    run_id = f"paper_{NEW_TIER}"
+    watermark = (first - live_runner.BAR).to_pydatetime()
+    db = StateDB(db_path)
+    try:
+        db.save_engine_state(
+            run_id=run_id, updated_utc=watermark, ledger_state=old_state,
+            risk_state={}, pending_targets={observed: 0.1, estimated: 0.1},
+        )
+        db.mark_bar_processed(run_id, watermark, watermark)
+        schema_before = db.conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall()
+    finally:
+        db.close()
+
+    for count, settled in enumerate((first, second), 1):
+        refresh_mock.reset_mock()
+        summary = live_runner.run_paper_update(
+            tier_id=NEW_TIER, universe_path=universe_path, db_path=db_path, report_path=report_path,
+            data_path=tmp_path / "data", registration_path=registration, now_utc=settled + live_runner.BAR,
+        )
+        assert summary["funding_observed_settlements"] == count
+        assert summary["funding_estimated_settlements"] == count
+        assert summary["funding_refresh_failures"] == {estimated: "RequestTimeout"}
+        assert [(request.args[1], request.kwargs["limit"]) for request in refresh_mock.call_args_list] == [
+            (symbol, 20) for symbol in sorted(symbols)
+        ]
+        report = report_path.read_text(encoding="utf-8")
+        assert f"Funding settlements {count} observed · {count} estimated" in report
+
+    assert f"Paper funding refresh failed for {estimated} (RequestTimeout)" in capsys.readouterr().err
+    assert registration.read_bytes() == registration_before
+    db = StateDB(db_path)
+    try:
+        assert db.conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall() == schema_before
+    finally:
+        db.close()

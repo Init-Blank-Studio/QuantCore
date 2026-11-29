@@ -200,6 +200,33 @@ class BingXFeed:
             and (end is None or int(item["timestamp"]) <= end)
         }
 
+    def sync_recent_funding(self, symbol: str, limit: int = 20) -> int:
+        """Merge one latest page of valid 8h settlements into the local cache."""
+        self.ensure_markets()
+        batch = self._fetch_funding_page(symbol, limit, end=None)
+        settled = {}
+        now_ms = time.time_ns() // 1_000_000
+        for item in batch:
+            try:
+                stamp = int(item["timestamp"])
+                rate = float(item["fundingRate"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if 0 < stamp <= now_ms and stamp % 28_800_000 == 0 and math.isfinite(rate):
+                settled[stamp] = rate
+
+        existing = self.store.load_funding("bingx", symbol)
+        if not settled:
+            return len(existing) if existing is not None else 0
+        fresh = pd.DataFrame({
+            "timestamp": pd.to_datetime(list(settled), unit="ms", utc=True),
+            "funding_rate": list(settled.values()),
+        })
+        if existing is not None and not existing.empty:
+            fresh = pd.concat([existing, fresh], ignore_index=True)
+        latest = fresh.drop_duplicates("timestamp", keep="last")
+        return self.store.save_funding("bingx", symbol, latest)
+
     def sync_funding_history(
         self,
         symbol: str,

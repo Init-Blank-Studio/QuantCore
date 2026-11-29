@@ -420,11 +420,15 @@ class BingXBroker(BrokerAdapter):
             order = found
         return self._accept_venue_order(order, intent, ledger, execution_price)
 
-    def reconcile(self, ledger: PortfolioLedger, prices: dict[str, float], tolerance_usd: float = 2.0, *,
+    def reconcile(self, ledger: PortfolioLedger, prices: dict[str, float], tolerance_usd: float = 2.0,
+                  tolerance_pct: float = 0.015, *,
                   venue_account=None, cash_rebase_above=None):
+        if not all(math.isfinite(value) and value >= 0 for value in (tolerance_usd, tolerance_pct)):
+            raise ValueError("Reconciliation tolerances must be finite and nonnegative")
         local = ledger.equity(prices)
+        tolerance = max(tolerance_usd, tolerance_pct * max(local, 1.0))
         if self.dry_run:
-            return ReconciliationReport(True, local, local, 0.0, {})
+            return ReconciliationReport(True, local, local, 0.0, {}, effective_tolerance_usd=tolerance)
         venue, positions = self.live_account(prices) if venue_account is None else venue_account
         mismatched = {}
         for symbol in sorted(positions.keys() | ledger.positions.keys()):
@@ -432,7 +436,6 @@ class BingXBroker(BrokerAdapter):
             if not math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-10):
                 mismatched[symbol] = (expected, actual)
         diff = abs(local - venue)
-        tolerance = max(tolerance_usd, 0.015 * max(local, 1.0))
         if (not mismatched and diff > tolerance and cash_rebase_above is not None
                 and venue > max(cash_rebase_above, local)):
             # A positive equity difference above the fuse can be a top-up. Never rebase positions.
@@ -440,6 +443,7 @@ class BingXBroker(BrokerAdapter):
             local, diff = venue, 0.0
         if mismatched or diff > tolerance:
             raise ReconciliationError(
-                f"BingX reconciliation failed: equity difference {diff:.2f} USD; positions={mismatched}"
+                f"BingX reconciliation failed: equity difference {diff:.2f} USD / "
+                f"effective tolerance {tolerance:.2f} USD; positions={mismatched}"
             )
-        return ReconciliationReport(True, local, venue, diff, {})
+        return ReconciliationReport(True, local, venue, diff, {}, effective_tolerance_usd=tolerance)

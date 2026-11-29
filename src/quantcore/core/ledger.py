@@ -24,6 +24,8 @@ class PortfolioLedger:
         self.snapshots: list[PortfolioSnapshot] = []
         self.total_fees_usd: float = 0.0
         self.total_funding_usd: float = 0.0
+        self.funding_observed_settlements: int = 0
+        self.funding_estimated_settlements: int = 0
         self.total_turnover_usd: float = 0.0
         self.peak_equity_usd: float = float(initial_cash_usd)
         self.day_start_utc: str | None = None
@@ -141,22 +143,25 @@ class PortfolioLedger:
         self.fills.append(fill)
         return fill
 
-    def apply_funding(self, prices: dict[str, float], funding_rates: dict[str, float]) -> float:
+    def apply_funding(
+        self, prices: dict[str, float], funding_rates: dict[str, float], *,
+        estimated_symbols: set[str] | None = None,
+    ) -> float:
         """Apply periodic funding cashflow for open perpetual swap positions.
 
         Convention: positive funding_rate => longs pay shorts (cash -= qty * mark * rate).
         """
         total_cf = 0.0
+        estimated = estimated_symbols or set()
         for sym, pos in self.positions.items():
-            if abs(pos.qty) < 1e-12:
-                continue
-            rate = funding_rates.get(sym, 0.0)
-            if rate == 0.0:
-                continue
             px = prices.get(sym)
-            if px is None or px <= 0:
+            if abs(pos.qty) < 1e-12 or sym not in funding_rates or px is None or px <= 0:
                 continue
-            cf = -(pos.qty * px * rate)
+            if sym in estimated:
+                self.funding_estimated_settlements += 1
+            else:
+                self.funding_observed_settlements += 1
+            cf = -(pos.qty * px * funding_rates[sym])
             self.cash_usd += cf
             total_cf += cf
         self.total_funding_usd += total_cf
@@ -210,6 +215,8 @@ class PortfolioLedger:
             },
             "total_fees_usd": self.total_fees_usd,
             "total_funding_usd": self.total_funding_usd,
+            "funding_observed_settlements": self.funding_observed_settlements,
+            "funding_estimated_settlements": self.funding_estimated_settlements,
             "total_turnover_usd": self.total_turnover_usd,
             "peak_equity_usd": self.peak_equity_usd,
             "day_start_utc": self.day_start_utc,
@@ -227,6 +234,8 @@ class PortfolioLedger:
         }
         self.total_fees_usd = float(data.get("total_fees_usd", 0.0))
         self.total_funding_usd = float(data.get("total_funding_usd", 0.0))
+        self.funding_observed_settlements = int(data.get("funding_observed_settlements", 0))
+        self.funding_estimated_settlements = int(data.get("funding_estimated_settlements", 0))
         self.total_turnover_usd = float(data.get("total_turnover_usd", 0.0))
         self.peak_equity_usd = float(data.get("peak_equity_usd", self.initial_cash_usd))
         self.day_start_utc = data.get("day_start_utc")

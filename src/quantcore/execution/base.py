@@ -20,6 +20,7 @@ class ReconciliationReport:
     venue_equity_usd: float
     diff_usd: float
     mismatched_positions: dict[str, tuple[float, float]]
+    effective_tolerance_usd: float | None = None
 
 
 class BrokerAdapter(ABC):

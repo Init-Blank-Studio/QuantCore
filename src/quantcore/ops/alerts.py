@@ -174,7 +174,13 @@ def format_live_canary_alert(summary: dict[str, Any]) -> str:
     lines.append(f"⚡ 本轮新成交：{fills}" if fills else "⚡ 本轮无新成交")
     reconciliation = summary.get("reconciliation")
     if reconciliation is not None:
-        lines.append("🔎 对账：通过" if reconciliation["ok"] else "🔎 对账：失败")
+        status = "正常" if reconciliation["ok"] else "失败"
+        tolerance = reconciliation.get("effective_tolerance_usd")
+        if tolerance is not None and reconciliation.get("diff_usd") is not None:
+            status += f"（差额 ${reconciliation['diff_usd']:.2f} / 容差 ${tolerance:.2f}）"
+        elif reconciliation["ok"]:
+            status = "通过"
+        lines.append(f"🔎 对账：{status}")
     else:
         lines.append("🔎 对账：无本轮结果")
     gap = summary.get("live_vs_paper_gap")

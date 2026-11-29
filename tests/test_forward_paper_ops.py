@@ -91,6 +91,7 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     monkeypatch.setattr(live_runner.ccxt, "bingx", lambda config: exchange)
     monkeypatch.setattr(live_runner.BingXFeed, "sync_ohlcv", lambda *args, **kwargs: None)
     monkeypatch.setattr(live_runner.ParquetStore, "load_funding", lambda *args: None)
+    monkeypatch.setattr(live_runner.BingXFeed, "sync_recent_funding", lambda *args, **kwargs: 0)
 
     def price_frame(*args):
         timestamps = pd.date_range(start - 300 * live_runner.BAR, available["end"], freq="4h")

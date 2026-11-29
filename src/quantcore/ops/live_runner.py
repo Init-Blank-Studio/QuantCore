@@ -233,6 +233,7 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         snapshot = engine.step_bar(
             bar_ts=timestamp, open_prices=opens, close_prices=closes, causal_history=histories,
             funding_rates={s: rates.get(s, {}).get(timestamp, engine.default_funding_rate_8h) for s in closes},
+            estimated_funding_symbols={s for s in closes if timestamp not in rates.get(s, {})},
             persist_paper_fills=True,
         )
         halt_triggered |= (snapshot.halted and not was_halted) or (
@@ -243,6 +244,8 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         "tier_id": spec["id"], "bars_processed": processed, "missing_symbols": missing,
         "blocked_at_utc": blocked_at, "halt_triggered": halt_triggered,
         "waiting_for_first_complete_bar": latest < start,
+        "funding_observed_settlements": engine.ledger.funding_observed_settlements,
+        "funding_estimated_settlements": engine.ledger.funding_estimated_settlements,
         "new_fills": [
             {"symbol": fill.symbol, "side": fill.side.value, "qty": fill.qty, "fill_price": fill.fill_price}
             for fill in engine.ledger.fills
@@ -309,11 +312,18 @@ def _paper_report(db, prices, latest, report_path, updates, plans):
         if plan.stop_criteria:
             config = plan.specs[tier]["risk"]
             lines.append(f"- Engine trailing cooldown threshold {config.max_trailing_drawdown_pct:.0%}")
+        ledger = state["ledger"] if state is not None else {}
+        funding_observed = int(ledger.get("funding_observed_settlements", 0))
+        funding_estimated = int(ledger.get("funding_estimated_settlements", 0))
+        lines.append(f"- Funding settlements {funding_observed} observed · {funding_estimated} estimated")
+        failures = updates.get(tier, {}).get("funding_refresh_failures", {})
+        for symbol, error in sorted(failures.items()):
+            lines.append(f"- Funding refresh failed for {symbol} ({error}); applied estimated rates where held.")
         if not last_bar or not rows["snapshot"]:
             lines.append("Waiting for the first complete registered bar.")
             continue
         _, equity, cash, gross, net, drawdown, halted, positions = rows["snapshot"]
-        ledger, risk = state["ledger"], state["risk"]
+        risk = state["risk"]
         start_cash = ledger["initial_cash_usd"]
         quantities = json.loads(positions)
         weights = rows["weights"]
@@ -451,7 +461,7 @@ def run_paper_update(
                     repair = pd.Timestamp(first_bar) if first_bar else plan.start
                 repairs[symbol] = min(repairs.get(symbol, repair), repair)
 
-        prices, rates = {}, {}
+        prices, rates, funding_failures = {}, {}, {}
         if fetch_starts:
             feed = BingXFeed(store=store)
             for symbol, start in sorted(fetch_starts.items()):
@@ -460,7 +470,15 @@ def run_paper_update(
             if symbol in fetch_starts or store.ohlcv_path("bingx", symbol, "4h").is_file():
                 frame = store.load_ohlcv("bingx", symbol, "4h").set_index("timestamp").sort_index()
                 prices[symbol] = frame.loc[:latest]
-            if symbol in swap_trading_symbols:
+            if symbol in swap_trading_symbols and symbol.endswith(":USDT"):
+                try:
+                    feed.sync_recent_funding(symbol, limit=20)
+                except (ccxt.BaseError, TimeoutError, ConnectionError) as exc:
+                    error = type(exc).__name__
+                    funding_failures[symbol] = error
+                    print(f"Paper funding refresh failed for {symbol} ({error}); using estimated rates",
+                          file=sys.stderr)
+                    continue
                 history = store.load_funding("bingx", symbol)
                 if history is not None and not history.empty:
                     rates[symbol] = dict(zip(history["timestamp"], history["funding_rate"]))
@@ -470,6 +488,10 @@ def run_paper_update(
         }
         for tier, update in updates.items():
             update["registered_start_utc"] = plans[tier].start.isoformat()
+            update["funding_refresh_failures"] = {
+                symbol: funding_failures[symbol] for symbol in plans[tier].specs[tier]["symbols"]
+                if symbol in funding_failures
+            }
             if update["waiting_for_first_complete_bar"]:
                 update["latest_complete_close_utc"] = (latest + BAR).isoformat()
             if update["blocked_at_utc"]:

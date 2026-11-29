@@ -153,16 +153,19 @@ class PortfolioEngine:
         estimated_cashflows = {}
         cash_before = self.ledger.cash_usd
         funding_before = self.ledger.total_funding_usd
+        observed_before = self.ledger.funding_observed_settlements
+        estimated_before = self.ledger.funding_estimated_settlements
         if self.is_swap and on_settlement:
             rates = funding_rates if funding_rates is not None else {
                 sym: self.default_funding_rate_8h for sym in order_prices
             }
-            for sym in sorted(estimated_funding_symbols or ()):
+            estimated = set(rates) if funding_rates is None else (estimated_funding_symbols or set())
+            for sym in sorted(estimated):
                 qty = self.ledger.position_qty(sym)
                 px = order_prices.get(sym, 0.0)
                 if abs(qty) > 1e-12 and px > 0 and sym in rates:
                     estimated_cashflows[sym] = -(qty * px * rates[sym])
-            self.ledger.apply_funding(order_prices, rates)
+            self.ledger.apply_funding(order_prices, rates, estimated_symbols=estimated)
         if active and reconcile_live:
             try:
                 self.broker.reconcile(self.ledger, open_prices)
@@ -170,6 +173,8 @@ class PortfolioEngine:
                 # Reconciliation is read-only. A retry of this bar must settle only once.
                 self.ledger.cash_usd = cash_before
                 self.ledger.total_funding_usd = funding_before
+                self.ledger.funding_observed_settlements = observed_before
+                self.ledger.funding_estimated_settlements = estimated_before
                 raise
         for sym, cashflow in estimated_cashflows.items():
             stats = self.funding_fallback.setdefault(sym, {"periods": 0, "cashflow_usd": 0.0, "absolute_usd": 0.0})
