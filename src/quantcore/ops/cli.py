@@ -14,6 +14,7 @@ from quantcore.ops.live_runner import check_bingx_account_readonly, run_paper_up
 from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
 from quantcore.research.strategy_bakeoff import run_strategy_bakeoff
+from quantcore.research.live_readiness_1a import run_live_readiness_1a
 from quantcore.research.tier_comparison import run_tier_comparison
 from quantcore.research.validate_1a import run_validate_1a
 
@@ -68,6 +69,13 @@ def cmd_strategy_bakeoff(
 def cmd_validate_1a(download_secondary: bool = False) -> None:
     """Run QC-011 once using local caches unless secondary downloads are requested."""
     report = run_validate_1a(download_secondary=download_secondary)
+    console.print_json(data=report["scorecard"])
+
+
+@app.command("live-readiness-1a")
+def cmd_live_readiness_1a(download_history: bool = False, probe_bingx_live: bool = False) -> None:
+    """Run the frozen QC-012 audit, using local caches unless explicitly requested."""
+    report = run_live_readiness_1a(download_history=download_history, probe_bingx_live=probe_bingx_live)
     console.print_json(data=report["scorecard"])
 
 

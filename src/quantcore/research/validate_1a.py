@@ -181,6 +181,10 @@ def _evaluate(panel, funding, spec, costs, start, workspace):
         panel, start_utc=start.isoformat(), end_utc=END.isoformat(),
         funding_data=funding, fresh_opens_only=True,
     )
+    return attribute_engine_run(result, engine, panel, funding, spec, costs, start)
+
+
+def attribute_engine_run(result, engine, panel, funding, spec, costs, start):
     fills = result.ledger.fills
     assert_no_warmup_fills(fills, start)
     prices = {symbol: frame.set_index("timestamp")[["open", "close"]].apply(tuple, axis=1).to_dict()
@@ -251,7 +255,8 @@ def _costs(base):
 
 
 def _benchmarks(panel, start, windows):
-    grid = pd.date_range(start, END.floor("4h"), freq=BAR)
+    end = max(last for _, last in windows.values())
+    grid = pd.date_range(start, end.floor("4h"), freq=BAR)
     frames = {symbol: frame.set_index("timestamp") for symbol, frame in panel.items()}
     closes = pd.DataFrame({s: f["close"] for s, f in frames.items()}).reindex(grid).ffill()
     daily = equal_weight_daily_returns(closes, pd.Series({s: f.at[start, "open"] for s, f in frames.items()}))
