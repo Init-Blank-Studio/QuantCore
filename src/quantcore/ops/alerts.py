@@ -22,9 +22,9 @@ PAPER_TIER_LABELS = {
 }
 
 
-def send_telegram_message(text: str, env_path: Path = Path(".env")) -> dict[str, Any]:
+def send_telegram_message(text: str, env_path: Path | None = Path(".env")) -> dict[str, Any]:
     try:
-        values = load_dotenv_file(env_path)
+        values = load_dotenv_file(env_path) if env_path is not None else {}
     except (OSError, ValueError) as exc:
         return {"sent": False, "error_type": type(exc).__name__}
     token = os.environ.get("TELEGRAM_BOT_TOKEN", values.get("TELEGRAM_BOT_TOKEN", "")).strip()
@@ -98,11 +98,7 @@ def _format_fills(account: dict[str, Any]) -> str:
     return "、".join(reversed(descriptions))
 
 
-def format_paper_alert(summary: dict[str, Any]) -> str:
-    if summary.get("error_type"):
-        return f"❌ QuantCore 模拟盘更新失败（{summary['error_type']}）"
-
-    timestamp = summary.get("latest_complete_close_utc") or summary.get("last_processed_close_utc")
+def _format_utc_time(timestamp: str | None) -> str:
     utc = datetime.fromisoformat(timestamp).astimezone(timezone.utc) if timestamp else datetime.now(timezone.utc)
     try:
         berlin = utc.astimezone(ZoneInfo("Europe/Berlin"))
@@ -111,6 +107,15 @@ def format_paper_alert(summary: dict[str, Any]) -> str:
     else:
         utc_format = "%H:%M" if berlin.date() == utc.date() else "%Y-%m-%d %H:%M"
         time_line = f"{berlin:%Y-%m-%d %H:%M}（德国） / {utc:{utc_format}} UTC"
+    return time_line
+
+
+def format_paper_alert(summary: dict[str, Any]) -> str:
+    if summary.get("error_type"):
+        return f"❌ QuantCore 模拟盘更新失败（{summary['error_type']}）"
+
+    timestamp = summary.get("latest_complete_close_utc") or summary.get("last_processed_close_utc")
+    time_line = _format_utc_time(timestamp)
     lines = ["📊 QuantCore 4H 模拟盘战报", f"🕒 {time_line}"]
 
     tiers = summary.get("tiers", {summary.get("tier_id", "Paper"): summary})
@@ -142,4 +147,43 @@ def format_paper_alert(summary: dict[str, Any]) -> str:
         if account.get("blocked_at_utc"):
             symbols = "、".join(_short_symbol(symbol) for symbol in account.get("missing_symbols", ()))
             lines.append(f"⚠️ 缺少 K 线：{symbols}（{account['blocked_at_utc']}）")
+    return "\n".join(lines)
+
+
+def format_live_canary_alert(summary: dict[str, Any]) -> str:
+    title = "🧪 QuantCore Canary 演练战报" if summary.get("dry_run", True) else "🚀 QuantCore Canary 实盘战报"
+    lines = [title, f"🕒 {_format_utc_time(summary.get('timestamp_utc'))}"]
+    if summary.get("error_type"):
+        lines.append(f"❌ Canary 失败（{summary['error_type']}）")
+        return "\n".join(lines)
+    if "equity_usd" in summary:
+        lines.append(
+            f"💰 净值：${summary['equity_usd']:,.2f} · 累计 {summary['total_return_pct']:+.2f}% "
+            f"· 回撤 {summary['drawdown_pct']:.2%}"
+        )
+    positions = " · ".join(
+        f"{'空' if row['qty'] < 0 else '多'} {_short_symbol(row['symbol'])} ({abs(row['qty']):.8g})"
+        for row in summary.get("positions", ())
+    )
+    lines.append(f"📦 持仓：{positions or '空仓'}")
+    fills = _format_fills(summary)
+    lines.append(f"⚡ 本轮新成交：{fills}" if fills else "⚡ 本轮无新成交")
+    reconciliation = summary.get("reconciliation")
+    if reconciliation is not None:
+        lines.append("🔎 对账：通过" if reconciliation["ok"] else "🔎 对账：失败")
+    else:
+        lines.append("🔎 对账：无本轮结果")
+    gap = summary.get("live_vs_paper_gap")
+    if gap is not None:
+        shortfall = gap["avg_shortfall_gap_bps"]
+        bps = f"{shortfall:+.2f} bps" if shortfall is not None else "滑点差暂无数据"
+        lines.append(f"📐 实盘 vs 纸盘：收益 {gap['return_gap_pp']:+.2f} 个百分点 · {bps}")
+    else:
+        lines.append("📐 实盘 vs 纸盘：暂无同期数据")
+    if summary.get("permanent_halt"):
+        lines.append("🛑 已停机，需人工复核")
+    elif summary.get("kill_switch_active") or summary.get("halted"):
+        lines.append("⚠️ 熔断已触发")
+    if summary.get("flatten_complete") is False:
+        lines.append("⚠️ 仍有剩余仓位")
     return "\n".join(lines)

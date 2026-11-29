@@ -29,13 +29,17 @@ class FakeBingXExchange:
         self.fail_after_fill = False
 
     def load_markets(self) -> dict:
-        return {}
+        return {"SOL/USDT:USDT": {"contractSize": 1, "precision": {"amount": 0.0001},
+                                 "limits": {"amount": {"min": 0.0001}, "cost": {"min": 1}}}}
 
     def amount_to_precision(self, symbol: str, qty: float) -> str:
         return f"{qty:.4f}"
 
-    def set_leverage(self, leverage: int, symbol: str) -> None:
+    def set_leverage(self, leverage: int, symbol: str, params: dict) -> None:
         pass
+
+    def fetch_open_orders(self, symbol: str) -> list[dict]:
+        return []
 
     def fetch_orders(self, symbol: str, limit: int = 20) -> list[dict[str, Any]]:
         return [o for o in self.created_orders if o["symbol"] == symbol][-limit:]
@@ -57,6 +61,7 @@ class FakeBingXExchange:
             "symbol": symbol,
             "side": side,
             "filled": amount,
+            "status": "closed",
             "average": px,
             "fee": {"cost": fee},
         }

@@ -1,8 +1,11 @@
-"""Production-grade BingX execution adapter with idempotent orders & mandatory reconciliation."""
+"""BingX execution with explicit venue constraints and durable order identities."""
 
 from __future__ import annotations
 
 import logging
+import math
+import time
+from decimal import Decimal, ROUND_DOWN
 from typing import Any
 
 import ccxt
@@ -14,29 +17,57 @@ from quantcore.execution.bingx_time import bingx_error_summary, sync_bingx_time
 from quantcore.ops.state_db import StateDB
 
 
-class BingXBroker(BrokerAdapter):
-    """CCXT BingX execution adapter supporting Spot and USDT Perpetual Swaps.
+class PendingVenueOrder(ReconciliationError):
+    """A submitted intent cannot yet be accounted for as a terminal venue order."""
 
-    Safety interlocks:
-      1. Defaults to dry_run=True unless live=True AND confirm_live=True.
-      2. Writes deterministic clientOrderId to SQLite WAL BEFORE submitting.
-      3. Checks existing venue orders on retries to guarantee zero duplicate fills.
-      4. Mandatory balance & position reconciliation before live execution.
-    """
+
+def _order_id(order):
+    info = order.get("info") or {}
+    return order.get("clientOrderId") or order.get("clientOrderID") or info.get("clientOrderID") or info.get("clientOrderId")
+
+
+def _equity_from_info(info):
+    if isinstance(info, dict):
+        value = info.get("equity")
+        if value is not None:
+            return _finite(value, "venue equity")
+        for key in ("balance", "data"):
+            found = _equity_from_info(info.get(key))
+            if found is not None:
+                return found
+    elif isinstance(info, list):
+        for item in info:
+            if isinstance(item, dict) and item.get("asset", "USDT") == "USDT":
+                found = _equity_from_info(item)
+                if found is not None:
+                    return found
+    return None
+
+
+def _finite(value, label):
+    amount = float(value)
+    if not math.isfinite(amount):
+        raise ReconciliationError(f"Invalid {label}")
+    return amount
+
+
+def _retry_read(call, *args, **kwargs):
+    for attempt in range(3):
+        try:
+            return call(*args, **kwargs)
+        except ccxt.OperationFailed:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+class BingXBroker(BrokerAdapter):
+    """Execute in base units internally and convert to venue contracts at the boundary."""
 
     def __init__(
-        self,
-        *,
-        state_db: StateDB,
-        run_id: str,
-        costs: VenueCostConfig,
-        exchange: Any | None = None,
-        api_key: str = "",
-        api_secret: str = "",
-        live: bool = False,
-        confirm_live: bool = False,
-        is_swap: bool = True,
-        default_leverage: int = 2,
+        self, *, state_db: StateDB, run_id: str, costs: VenueCostConfig, exchange: Any | None = None,
+        api_key: str = "", api_secret: str = "", live: bool = False, confirm_live: bool = False,
+        is_swap: bool = True, default_leverage: int = 2,
     ) -> None:
         self.state_db = state_db
         self.run_id = run_id
@@ -44,28 +75,18 @@ class BingXBroker(BrokerAdapter):
         self.is_swap = is_swap
         self.default_leverage = default_leverage
         self.dry_run = not (live and confirm_live)
-
         if not self.dry_run and (not api_key or not api_secret) and exchange is None:
-            raise ValueError("Live BingX trading requires BINGX_API_KEY and BINGX_API_SECRET")
-
-        if exchange is not None:
-            self.exchange = exchange
-        else:
-            self.exchange = ccxt.bingx(
-                {
-                    "apiKey": api_key,
-                    "secret": api_secret,
-                    "enableRateLimit": True,
-                    "timeout": 20000,
-                    "options": {
-                        "defaultType": "swap" if is_swap else "spot",
-                        "adjustForTimeDifference": True,
-                    },
-                    "verbose": False,
-                }
-            )
-        self._markets_loaded = False
+            raise ValueError("Live BingX trading requires API credentials")
+        self.exchange = exchange if exchange is not None else ccxt.bingx({
+            "apiKey": api_key, "secret": api_secret, "enableRateLimit": True, "timeout": 20000,
+            "options": {"defaultType": "swap" if is_swap else "spot", "adjustForTimeDifference": True},
+            "verbose": False,
+        })
+        self._markets = None
         self._time_sync_pending = exchange is None and not self.dry_run
+        self._configured = set()
+        self._execution_minimums = {}
+        self._reduce_only_session = False
 
     def _ensure_time_sync(self) -> None:
         if self._time_sync_pending:
@@ -76,192 +97,300 @@ class BingXBroker(BrokerAdapter):
             else:
                 self._time_sync_pending = False
 
-    def _ensure_markets(self) -> None:
-        if not self._markets_loaded:
-            self.exchange.load_markets()
-            self._markets_loaded = True
+    def _ensure_markets(self) -> dict:
+        if self._markets is None:
+            loaded = self.exchange.load_markets()
+            self._markets = loaded or self.exchange.markets
+        return self._markets
 
-    def _round_amount(self, symbol: str, qty: float) -> float:
-        if hasattr(self.exchange, "amount_to_precision"):
-            try:
-                return float(self.exchange.amount_to_precision(symbol, qty))
-            except Exception:
-                pass
-        return round(qty, 6)
+    def _market_rules(self, symbol):
+        market = self._ensure_markets()[symbol]
+        limits = market.get("limits") or {}
+        raw = market.get("info") or {}
+        step = raw.get("stepSize") or (market.get("precision") or {}).get("amount")
+        # CCXT BingX publishes a tick size; interpreting decimal places as a step would oversize orders.
+        if raw.get("stepSize") is None and getattr(self.exchange, "precisionMode", ccxt.TICK_SIZE) != ccxt.TICK_SIZE:
+            raise ValueError(f"Unsupported amount precision for {symbol}")
+        contract_value = market.get("contractSize") if self.is_swap else 1
+        min_value = (limits.get("amount") or {}).get("min")
+        if step is None or contract_value is None or min_value is None:
+            raise ValueError(f"Missing BingX amount constraints for {symbol}")
+        contract = Decimal(str(contract_value))
+        venue_step = Decimal(str(step))
+        min_amount = Decimal(str(min_value))
+        min_cost = Decimal(str((limits.get("cost") or {}).get("min") or 0))
+        if (not all(n.is_finite() for n in (contract, venue_step, min_amount, min_cost))
+                or min(contract, venue_step) <= 0 or min(min_cost, min_amount) < 0):
+            raise ValueError(f"Invalid BingX contract constraints for {symbol}")
+        return contract, venue_step * contract, min_amount * contract, min_cost
 
-    def submit_order(
-        self,
-        intent: OrderIntent,
-        ledger: PortfolioLedger,
-        execution_price: float,
-    ) -> Fill | None:
-        # 1. Crash-restart idempotency check in local WAL SQLite DB
-        existing_status = self.state_db.get_order_status(intent.client_order_id)
-        if existing_status == OrderStatus.FILLED.value:
-            return None
+    def _round_amount_down(self, symbol: str, qty: float) -> float:
+        _, step, _, _ = self._market_rules(symbol)
+        requested = Decimal(str(qty))
+        return float((requested / step).to_integral_value(rounding=ROUND_DOWN) * step) if requested > 0 else 0.0
 
-        # Persist intent before contacting venue (WAL)
-        if existing_status is None:
-            self.state_db.record_order_intent(self.run_id, intent, OrderStatus.PENDING)
+    def compute_dynamic_min_notionals(self, symbols, prices, floor_usd=7.0, buffer=1.10):
+        output = {}
+        for symbol in symbols:
+            _, _, minimum, cost = self._market_rules(symbol)
+            price = _finite(prices[symbol], "market price")
+            if price <= 0:
+                raise ValueError(f"Invalid BingX mark for {symbol}")
+            output[symbol] = float(max(Decimal(str(floor_usd)),
+                                       max(cost, minimum * Decimal(str(price))) * Decimal(str(buffer))))
+        self._execution_minimums = output
+        return output
 
+    def quote_marks(self, symbols):
+        tickers = _retry_read(self.exchange.fetch_tickers, list(symbols))
+        marks = {}
+        for symbol in symbols:
+            ticker = tickers.get(symbol) or {}
+            bid, ask = ticker.get("bid"), ticker.get("ask")
+            price = (float(bid) + float(ask)) / 2 if bid and ask and float(bid) <= float(ask) else ticker.get("last")
+            if price is None or _finite(price, "BingX quote") <= 0:
+                raise ReconciliationError(f"Missing current BingX quote for {symbol}")
+            marks[symbol] = float(price)
+        return marks
+
+    def live_account(self, prices=None):
+        self._ensure_time_sync()
+        balance = _retry_read(self.exchange.fetch_balance)
+        totals = balance.get("total") or {}
+        if self.is_swap:
+            raw_positions = _retry_read(self.exchange.fetch_positions)
+            positions, unrealized = {}, 0.0
+            for row in raw_positions:
+                contracts = _finite(row.get("contracts") or 0, "venue contracts")
+                if not contracts:
+                    continue
+                symbol, side = row.get("symbol"), row.get("side")
+                if not symbol or side not in ("long", "short") or symbol in positions:
+                    raise ReconciliationError("Venue holds an unrecognized or hedged position")
+                size = row.get("contractSize")
+                if size is None:
+                    size = self._market_rules(symbol)[0]
+                size = _finite(size, "contract size")
+                if size <= 0 or contracts < 0:
+                    raise ReconciliationError("Invalid position quantity or contract size")
+                positions[symbol] = contracts * size * (1 if side == "long" else -1)
+                unrealized += _finite(row.get("unrealizedPnl") or 0, "unrealized PnL")
+            equity = _equity_from_info(balance.get("info"))
+            if equity is None:
+                if totals.get("USDT") is None:
+                    raise ReconciliationError("Venue supplied neither equity nor a USDT balance")
+                equity = _finite(totals["USDT"], "USDT balance") + unrealized
+            return equity, positions
+
+        positions = {}
+        equity = _finite(totals.get("USDT") or 0, "USDT balance")
+        for symbol, price in (prices or {}).items():
+            quantity = _finite(totals.get(symbol.split("/")[0]) or 0, "spot position")
+            if quantity:
+                positions[symbol] = quantity
+                equity += quantity * price
+        return equity, positions
+
+    def _set_or_verify(self, setter, getter, field, expected):
+        if getter().get(field) == expected:
+            return
+        try:
+            setter()
+        except ccxt.ExchangeError as exc:
+            if "already" not in str(exc).casefold() and "no need" not in str(exc).casefold():
+                raise
+        if getter().get(field) != expected:
+            raise ReconciliationError(f"BingX did not confirm the requested {field}")
+
+    def preflight_live_account(
+        self, symbols, *, max_capital_usd=350.0, min_capital_usd=150.0,
+        require_withdrawals_disabled=True, require_flat=False, configure_modes=True,
+        prices=None, floor_usd=7.0, buffer=1.10,
+    ):
         if self.dry_run:
-            # Paper/dry-run fill using conservative fee & slippage assumptions
-            slip_frac = (self.costs.slippage_bps / 10_000.0) * self.costs.cost_multiplier
-            px = execution_price * (1.0 + slip_frac) if intent.side.value == "buy" else execution_price * (1.0 - slip_frac)
-            fee_usd = intent.qty * px * self.costs.taker_fee * self.costs.cost_multiplier
+            return {"ok": True, "dry_run": True, "dynamic_min_notionals": {}}
+        from quantcore.ops.live_runner import _key_permissions
+
+        sync_bingx_time(self.exchange)
+        self._time_sync_pending = False
+        self._ensure_markets()
+        permissions = _key_permissions(self.exchange)
+        if require_withdrawals_disabled and (
+            not isinstance(permissions, dict) or permissions.get("enableWithdrawals") is not False
+        ):
+            raise PermissionError("BingX withdrawals must be explicitly verified as disabled")
+        equity, positions = self.live_account(prices)
+        if not min_capital_usd <= equity <= max_capital_usd:
+            raise ValueError("BingX equity is outside the Canary capital fuse")
+        if require_flat and positions:
+            raise ReconciliationError("Cold start refused: venue has unmanaged positions")
+        if (unexpected := positions.keys() - set(symbols)) and configure_modes:
+            raise ReconciliationError(f"Venue holds positions outside the Canary universe: {sorted(unexpected)}")
+
+        if self.is_swap:
+            if configure_modes:
+                self._set_or_verify(
+                    lambda: self.exchange.set_position_mode(False), self.exchange.fetch_position_mode, "hedged", False,
+                )
+                for symbol in symbols:
+                    self._set_or_verify(
+                        lambda: self.exchange.set_margin_mode("cross", symbol),
+                        lambda: self.exchange.fetch_margin_mode(symbol), "marginMode", "cross",
+                    )
+                    self.exchange.set_leverage(self.default_leverage, symbol, {"side": "BOTH"})
+                    self._configured.add(symbol)
+            else:
+                if self.exchange.fetch_position_mode().get("hedged") is not False:
+                    raise ReconciliationError("Emergency flatten requires verified one-way position mode")
+                self._reduce_only_session = True
+
+        marks = prices if prices is not None else self.quote_marks(symbols)
+        return {
+            "ok": True, "dry_run": False, "venue_equity_usd": equity, "venue_positions": positions,
+            "key_permissions": permissions,
+            "dynamic_min_notionals": self.compute_dynamic_min_notionals(symbols, marks, floor_usd, buffer),
+        }
+
+    def _lookup_order(self, intent):
+        # If any required listing fails, do not interpret it as the absence of an order.
+        opened = _retry_read(self.exchange.fetch_open_orders, intent.symbol)
+        closed = _retry_read(self.exchange.fetch_orders, intent.symbol, limit=20)
+        matches = [row for row in (*closed, *opened) if _order_id(row) == intent.client_order_id]
+        if len({row.get("id") for row in matches}) > 1:
+            raise PendingVenueOrder("Multiple venue order IDs match the same client order ID")
+        if matches:
+            return matches[0]
+        if getattr(self.exchange, "has", {}).get("fetchOrder"):
+            try:
+                exact = _retry_read(
+                    self.exchange.fetch_order, None, intent.symbol, {"clientOrderId": intent.client_order_id},
+                )
+            except ccxt.OrderNotFound:
+                return None
+            if _order_id(exact) == intent.client_order_id:
+                return exact
+        return None
+
+    def _accept_venue_order(self, order, intent, ledger, execution_price, *, recovered=False):
+        status = str(order.get("status") or "").lower()
+        if status not in {"closed", "canceled", "rejected", "expired", "filled"}:
+            raise PendingVenueOrder("BingX order is not confirmed terminal; no new order was retried")
+        if order.get("filled") is None:
+            raise PendingVenueOrder("BingX did not provide the confirmed filled quantity")
+        contract = self._market_rules(intent.symbol)[0] if self.is_swap else 1
+        amount = _finite(order["filled"], "confirmed fill quantity") * float(contract)
+        if (amount < 0 or amount > intent.qty + 1e-10 or order.get("symbol", intent.symbol) != intent.symbol
+                or order.get("side", intent.side.value) != intent.side.value
+                or _order_id(order) not in (None, intent.client_order_id)):
+            raise PendingVenueOrder("BingX returned a fill that conflicts with the submitted intent")
+        if not amount:
+            terminal = OrderStatus.REJECTED if status == "rejected" else OrderStatus.CANCELED
+            self.state_db.update_order_status(intent.client_order_id, terminal)
+            return None
+        price = _finite(order.get("average") or order.get("price") or 0, "confirmed fill price")
+        if price <= 0 or not order.get("id"):
+            raise PendingVenueOrder("BingX did not provide the confirmed fill price or order ID")
+        fee_info = order.get("fee") or {}
+        fee = fee_info.get("cost")
+        if fee is not None and fee_info.get("currency") not in (None, "USDT"):
+            raise PendingVenueOrder("BingX fill fee is not denominated in USDT")
+        if fee is None:
+            fee = amount * price * self.costs.taker_fee
+        fill = ledger.apply_fill(
+            client_order_id=intent.client_order_id, venue_order_id=str(order["id"]),
+            timestamp=intent.timestamp, symbol=intent.symbol, side=intent.side, qty=amount,
+            decision_price=intent.decision_price, fill_price=price, fee_usd=_finite(fee, "fill fee"),
+            reason=intent.reason + ("_recovered" if recovered else ""),
+        )
+        self.state_db.record_fill(fill)
+        return fill
+
+    def recover_pending(self, intent, ledger):
+        """Resolve a durable pending intent by reads only; never resend an ambiguous order."""
+        if self.dry_run:
+            raise PendingVenueOrder("Unfinished dry-run order requires local review")
+        self._ensure_time_sync()
+        found = self._lookup_order(intent)
+        if found is None:
+            raise PendingVenueOrder("Pending order not found at BingX; resolve the client ID before continuing")
+        return self._accept_venue_order(found, intent, ledger, intent.decision_price, recovered=True)
+
+    def _claim_order(self, intent):
+        if not self.state_db.record_order_intent(self.run_id, intent, OrderStatus.PENDING):
+            raise PendingVenueOrder("Client order ID was claimed concurrently")
+
+    def submit_order(self, intent: OrderIntent, ledger: PortfolioLedger, execution_price: float) -> Fill | None:
+        existing = self.state_db.get_order_status(intent.client_order_id)
+        if existing is not None:
+            if existing == OrderStatus.PENDING.value:
+                return self.recover_pending(intent, ledger)
+            return None
+        if self.dry_run:
+            self._claim_order(intent)
+            slip = self.costs.slippage_bps / 10_000 * self.costs.cost_multiplier
+            price = execution_price * (1 + slip if intent.side.value == "buy" else 1 - slip)
             fill = ledger.apply_fill(
-                client_order_id=intent.client_order_id,
-                venue_order_id=f"dry_{intent.client_order_id}",
-                timestamp=intent.timestamp,
-                symbol=intent.symbol,
-                side=intent.side,
-                qty=intent.qty,
-                decision_price=intent.decision_price,
-                fill_price=px,
-                fee_usd=fee_usd,
+                client_order_id=intent.client_order_id, venue_order_id=f"dry_{intent.client_order_id}",
+                timestamp=intent.timestamp, symbol=intent.symbol, side=intent.side, qty=intent.qty,
+                decision_price=intent.decision_price, fill_price=price,
+                fee_usd=intent.qty * price * self.costs.taker_fee * self.costs.cost_multiplier,
                 reason=intent.reason,
             )
             self.state_db.record_fill(fill)
             return fill
 
-        # 2. Live execution path
         self._ensure_time_sync()
-        self._ensure_markets()
-
-        # Check whether an earlier attempt before a crash already landed on BingX
-        try:
-            existing_orders = self.exchange.fetch_orders(intent.symbol, limit=20)
-            for eo in existing_orders:
-                cid = eo.get("clientOrderId") or (eo.get("info") or {}).get("clientOrderID")
-                if cid == intent.client_order_id:
-                    filled_qty = float(eo.get("filled") or 0.0)
-                    avg_px = float(eo.get("average") or eo.get("price") or execution_price)
-                    fee_info = eo.get("fee") or {}
-                    fee_usd = float(fee_info.get("cost") or (filled_qty * avg_px * self.costs.taker_fee))
-                    if filled_qty > 0:
-                        fill = ledger.apply_fill(
-                            client_order_id=intent.client_order_id,
-                            venue_order_id=str(eo.get("id") or "recovered"),
-                            timestamp=intent.timestamp,
-                            symbol=intent.symbol,
-                            side=intent.side,
-                            qty=filled_qty,
-                            decision_price=intent.decision_price,
-                            fill_price=avg_px,
-                            fee_usd=fee_usd,
-                            reason=f"{intent.reason}_recovered",
-                        )
-                        self.state_db.record_fill(fill)
-                        return fill
-                    return None
-        except Exception:
-            # Some endpoints don't support fetch_orders without extra params; fallback to open orders
-            pass
-
-        rounded_qty = self._round_amount(intent.symbol, intent.qty)
-        if rounded_qty <= 0:
-            self.state_db.update_order_status(intent.client_order_id, OrderStatus.REJECTED)
+        contract, _, min_amount, min_cost = self._market_rules(intent.symbol)
+        held = ledger.position_qty(intent.symbol)
+        opposite = held * (1 if intent.side.value == "buy" else -1) < 0
+        flatten = "flatten" in intent.reason
+        reducing = flatten or (opposite and intent.qty <= abs(held) + 1e-12)
+        wanted = min(intent.qty, abs(held)) if reducing and opposite else 0.0 if reducing else intent.qty
+        quantity = self._round_amount_down(intent.symbol, wanted)
+        amount = Decimal(str(quantity))
+        price = Decimal(str(execution_price))
+        policy_floor = Decimal(str(self._execution_minimums.get(intent.symbol, 0)))
+        rejected = price <= 0 or not quantity or (
+            not reducing and (amount < min_amount or amount * price < max(min_cost, policy_floor))
+        )
+        if rejected:
+            self.state_db.record_order_intent(self.run_id, intent, OrderStatus.REJECTED)
             return None
-
-        if self.is_swap and hasattr(self.exchange, "set_leverage"):
-            try:
-                self.exchange.set_leverage(self.default_leverage, intent.symbol)
-            except Exception:
-                pass
-
+        if self._reduce_only_session and not reducing:
+            raise PermissionError("Emergency session cannot increase a position")
+        if self.is_swap and intent.symbol not in self._configured and not self._reduce_only_session:
+            self.exchange.set_leverage(self.default_leverage, intent.symbol, {"side": "BOTH"})
+            self._configured.add(intent.symbol)
         params = {"clientOrderId": intent.client_order_id}
-        resp = self.exchange.create_order(
-            symbol=intent.symbol,
-            type="market",
-            side=intent.side.value,
-            amount=rounded_qty,
-            params=params,
+        if self.is_swap:
+            params["positionSide"] = "BOTH"
+            if reducing:
+                params["reduceOnly"] = True
+        self._claim_order(intent)
+        order = self.exchange.create_order(
+            symbol=intent.symbol, type="market", side=intent.side.value, amount=float(amount / contract), params=params,
         )
+        if str(order.get("status") or "").lower() not in {"closed", "canceled", "rejected", "expired", "filled"}:
+            found = self._lookup_order(intent)
+            if found is None:
+                raise PendingVenueOrder("BingX order was submitted without a confirmed fill; resolve before continuing")
+            order = found
+        return self._accept_venue_order(order, intent, ledger, execution_price)
 
-        venue_id = str(resp.get("id") or "unknown")
-        filled_qty = float(resp.get("filled") or rounded_qty)
-        fill_px = float(resp.get("average") or resp.get("price") or execution_price)
-        fee_info = resp.get("fee") or {}
-        fee_usd = float(fee_info.get("cost") or (filled_qty * fill_px * self.costs.taker_fee))
-
-        fill = ledger.apply_fill(
-            client_order_id=intent.client_order_id,
-            venue_order_id=venue_id,
-            timestamp=intent.timestamp,
-            symbol=intent.symbol,
-            side=intent.side,
-            qty=filled_qty,
-            decision_price=intent.decision_price,
-            fill_price=fill_px,
-            fee_usd=fee_usd,
-            reason=intent.reason,
-        )
-        self.state_db.record_fill(fill)
-        return fill
-
-    def reconcile(
-        self,
-        ledger: PortfolioLedger,
-        prices: dict[str, float],
-        tolerance_usd: float = 2.0,
-    ) -> ReconciliationReport:
-        """Compare local ledger equity and positions against live BingX account state."""
-        local_eq = ledger.equity(prices)
+    def reconcile(self, ledger: PortfolioLedger, prices: dict[str, float], tolerance_usd: float = 2.0):
+        local = ledger.equity(prices)
         if self.dry_run:
-            return ReconciliationReport(
-                ok=True,
-                local_equity_usd=local_eq,
-                venue_equity_usd=local_eq,
-                diff_usd=0.0,
-                mismatched_positions={},
-            )
-
-        self._ensure_time_sync()
-        bal = self.exchange.fetch_balance()
-        usdt_total = float((bal.get("total") or {}).get("USDT") or 0.0)
-        venue_positions: dict[str, float] = {}
-
-        if self.is_swap and hasattr(self.exchange, "fetch_positions"):
-            for p in self.exchange.fetch_positions():
-                sym = p.get("symbol")
-                contracts = float(p.get("contracts") or 0.0)
-                if not sym or abs(contracts) < 1e-12:
-                    continue
-                side = str(p.get("side") or "long").lower()
-                signed = contracts if side == "long" else -contracts
-                venue_positions[sym] = venue_positions.get(sym, 0.0) + signed
-            venue_eq = usdt_total
-        else:
-            venue_eq = usdt_total
-            totals = bal.get("total") or {}
-            for sym, px in prices.items():
-                base = sym.split("/")[0]
-                qty = float(totals.get(base) or 0.0)
-                if abs(qty) > 1e-10:
-                    venue_positions[sym] = qty
-                    venue_eq += qty * px
-
-        mismatched: dict[str, tuple[float, float]] = {}
-        all_syms = set(venue_positions.keys()) | set(ledger.positions.keys())
-        for sym in all_syms:
-            l_qty = ledger.position_qty(sym)
-            v_qty = venue_positions.get(sym, 0.0)
-            px = prices.get(sym, 0.0)
-            if abs(l_qty - v_qty) * max(px, 1.0) > tolerance_usd:
-                mismatched[sym] = (l_qty, v_qty)
-
-        diff = abs(local_eq - venue_eq)
-        ok = (diff <= tolerance_usd) and (len(mismatched) == 0)
-        report = ReconciliationReport(
-            ok=ok,
-            local_equity_usd=local_eq,
-            venue_equity_usd=venue_eq,
-            diff_usd=diff,
-            mismatched_positions=mismatched,
-        )
-        if not ok:
+            return ReconciliationReport(True, local, local, 0.0, {})
+        venue, positions = self.live_account(prices)
+        mismatched = {}
+        for symbol in sorted(positions.keys() | ledger.positions.keys()):
+            expected, actual = ledger.position_qty(symbol), positions.get(symbol, 0.0)
+            if not math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-10):
+                mismatched[symbol] = (expected, actual)
+        diff = abs(local - venue)
+        tolerance = max(tolerance_usd, 0.015 * max(local, 1.0))
+        if mismatched or diff > tolerance:
             raise ReconciliationError(
-                f"Exchange reconciliation failed: local=${local_eq:.2f} vs venue=${venue_eq:.2f} "
-                f"(diff=${diff:.2f}), mismatched_positions={mismatched}"
+                f"BingX reconciliation failed: equity difference {diff:.2f} USD; positions={mismatched}"
             )
-        return report
+        return ReconciliationReport(True, local, venue, diff, {})

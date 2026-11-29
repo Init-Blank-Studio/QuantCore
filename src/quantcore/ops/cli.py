@@ -9,7 +9,9 @@ from rich.console import Console
 from rich.table import Table
 
 from quantcore.data.bingx_probe import probe_bingx
-from quantcore.ops.alerts import format_paper_alert, send_telegram_message
+from quantcore.execution.bingx_time import bingx_error_summary
+from quantcore.ops.alerts import format_live_canary_alert, format_paper_alert, send_telegram_message
+from quantcore.ops.live_canary import emergency_flatten_canary, run_live_canary_step
 from quantcore.ops.live_runner import check_bingx_account_readonly, run_paper_update
 from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
@@ -122,6 +124,45 @@ def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap", notify: bool = False) 
         console.print_json(data=send_telegram_message(format_paper_alert(res)))
     if blocked:
         raise typer.Exit(code=2)
+
+
+def _canary_request(action, live, confirm_live, notify=False, **params):
+    if live and not confirm_live:
+        console.print("拒绝实盘：需要同时传入 --live 和 --i-confirm-live-orders", style="bold red")
+        raise typer.Exit(code=2)
+    try:
+        result = action(live=live, confirm_live=confirm_live, **params)
+    except Exception as exc:
+        error = bingx_error_summary(exc)
+        console.print_json(data=error)
+        if notify:
+            send_telegram_message(format_live_canary_alert({"dry_run": not live, **error}), env_path=None)
+        raise typer.Exit(code=1) from None
+    console.print_json(data=result)
+    if notify and (result.get("bars_processed") or result.get("recovered_interrupted_batch")):
+        console.print_json(data=send_telegram_message(format_live_canary_alert(result), env_path=None))
+    if result.get("flatten_complete") is False:
+        raise typer.Exit(code=2)
+
+
+@app.command("live-step")
+def cmd_live_step(
+    live: bool = False,
+    confirm_live: bool = typer.Option(False, "--i-confirm-live-orders"),
+    preflight_only: bool = False,
+    notify: bool = False,
+) -> None:
+    """Advance the latest closed Canary 4H bar with explicit live-order confirmation."""
+    _canary_request(run_live_canary_step, live, confirm_live, notify, preflight_only=preflight_only)
+
+
+@app.command("emergency-flatten")
+def cmd_emergency_flatten(
+    live: bool = False,
+    confirm_live: bool = typer.Option(False, "--i-confirm-live-orders"),
+) -> None:
+    """Flatten the Canary using reduce-only orders in explicitly armed live mode."""
+    _canary_request(emergency_flatten_canary, live, confirm_live)
 
 
 @app.command("clear-hard-halt")

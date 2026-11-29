@@ -1,0 +1,405 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import Mock
+
+import ccxt
+import pandas as pd
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from quantcore.core.ledger import PortfolioLedger
+from quantcore.core.types import OrderIntent, OrderSide, Position, VenueCostConfig
+from quantcore.execution.base import ReconciliationError
+from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
+from quantcore.ops import cli, live_canary as canary
+from quantcore.ops.alerts import format_live_canary_alert
+from quantcore.ops.state_db import StateDB
+from quantcore.strategies.tsmom_multispeed import MultiSpeedTSMOMStrategy
+
+ROOT = Path(__file__).resolve().parents[1]
+UNIVERSE = ROOT / "configs/universe.yaml"
+CONFIG = ROOT / "configs/live_canary_tsmom.yaml"
+SOL, ETH = "SOL/USDT:USDT", "ETH/USDT:USDT"
+RUN = "live_canary_tsmom_multispeed"
+NOW = pd.Timestamp("2026-11-29T12:06:00Z")
+LATEST = NOW.floor("4h") - canary.BAR
+
+
+class Exchange:
+    precisionMode = ccxt.TICK_SIZE
+    has = {}
+
+    def __init__(self, symbols):
+        self.markets = {
+            symbol: {"contractSize": 1, "precision": {"amount": 0.01},
+                     "limits": {"amount": {"min": 0.01}, "cost": {"min": 16.54 if symbol == ETH else 2}}}
+            for symbol in symbols
+        }
+        self.equity = 250.0
+        self.withdrawals = False
+        self.orders = []
+        self.positions = {}
+        self.fail_after_fill = False
+        self.visible_orders = True
+        self.load_time_difference = Mock(return_value=0)
+        self.set_position_mode = Mock()
+        self.set_margin_mode = Mock()
+        self.set_leverage = Mock()
+        self.fetch_position_mode = Mock(return_value={"hedged": False})
+        self.fetch_margin_mode = Mock(return_value={"marginMode": "cross"})
+        self.create_order = Mock(side_effect=self._create_order)
+        self.fetch_balance = Mock(side_effect=lambda: {"info": {"data": {"balance": {"equity": self.equity}}}})
+        self.fetch_open_orders = Mock(return_value=[])
+        self.fetch_orders = Mock(side_effect=lambda s, limit: [o for o in self.orders if o["symbol"] == s]
+                                 if self.visible_orders else [])
+
+    def load_markets(self):
+        return self.markets
+
+    def account_v1_private_get_account_apipermissions(self):
+        return {"data": {"enableWithdrawals": self.withdrawals}}
+
+    def fetch_positions(self):
+        return [
+            {"symbol": symbol, "contracts": abs(qty), "side": "long" if qty > 0 else "short", "contractSize": 1}
+            for symbol, qty in self.positions.items() if abs(qty) > 1e-12
+        ]
+
+    def fetch_tickers(self, symbols):
+        return {symbol: {"bid": 99.99, "ask": 100.01, "last": 100.0} for symbol in symbols}
+
+    def _create_order(self, *, symbol, type, side, amount, params):
+        qty = amount if side == "buy" else -amount
+        held = self.positions.get(symbol, 0.0)
+        if params.get("reduceOnly"):
+            assert qty * held < 0 and abs(qty) <= abs(held) + 1e-12
+        fee = amount * 100 * 0.0005
+        self.positions[symbol] = held + qty
+        self.equity -= fee
+        row = {"id": str(len(self.orders) + 1), "clientOrderId": params["clientOrderId"], "status": "closed",
+               "filled": amount, "average": 100, "fee": {"cost": fee, "currency": "USDT"},
+               "symbol": symbol, "side": side}
+        self.orders.append(row)
+        if self.fail_after_fill:
+            raise ConnectionError("injected disconnection")
+        return row
+
+
+def intent(symbol, quantity, side="buy", reason="rebalance", client_id=None):
+    return OrderIntent(
+        client_order_id=client_id or f"{symbol}-{side}", timestamp=LATEST.to_pydatetime(), symbol=symbol,
+        side=side, qty=quantity, decision_price=100, reason=reason,
+    )
+
+
+@pytest.fixture
+def adapter(tmp_path):
+    database = StateDB(tmp_path / "adapter.db")
+    exchange = Exchange([SOL, ETH])
+    broker = BingXBroker(state_db=database, run_id=RUN, costs=VenueCostConfig(),
+                         live=True, confirm_live=True, exchange=exchange)
+    try:
+        yield broker, exchange
+    finally:
+        database.close()
+
+
+def test_round_down_and_dynamic_minimum_and_reduce_only(adapter):
+    broker, venue = adapter
+    ledger = PortfolioLedger(250)
+    assert broker._round_amount_down(SOL, 0.089999999) == 0.08
+    assert broker._round_amount_down(SOL, 0.08) == 0.08
+    assert broker.compute_dynamic_min_notionals([SOL, ETH], {SOL: 100, ETH: 100}) == {SOL: 7, ETH: 18.194}
+    assert broker.submit_order(intent(SOL, 0.08), ledger, 100).qty == 0.08
+    assert broker.submit_order(intent(ETH, 0.12), ledger, 100) is None
+    assert venue.create_order.call_count == 1
+    assert broker.submit_order(intent(SOL, 0.2, "sell", "emergency_flatten"), ledger, 100).qty == 0.08
+    sent = venue.create_order.call_args.kwargs
+    assert sent["params"]["reduceOnly"] is True and sent["params"]["positionSide"] == "BOTH"
+    assert ledger.positions == {}
+
+
+@pytest.mark.parametrize("condition,value,error", [
+    ("withdrawals", True, PermissionError), ("withdrawals", None, PermissionError),
+    ("equity", 149, ValueError), ("equity", 351, ValueError),
+])
+def test_preflight_blocks_unsafe_permissions_and_capital(adapter, condition, value, error):
+    broker, venue = adapter
+    setattr(venue, condition, value)
+    with pytest.raises(error):
+        broker.preflight_live_account([SOL, ETH])
+    venue.set_position_mode.assert_not_called()
+    venue.create_order.assert_not_called()
+
+
+def test_preflight_leverage_failure_is_not_swallowed_and_dry_preflight_has_no_io(adapter):
+    broker, venue = adapter
+    venue.set_leverage.side_effect = ccxt.BadRequest("mock leverage limit")
+    with pytest.raises(ccxt.BadRequest):
+        broker.preflight_live_account([SOL, ETH])
+    assert venue.set_leverage.call_args.args == (2, SOL, {"side": "BOTH"})
+    venue.create_order.assert_not_called()
+    venue.fetch_balance.reset_mock()
+    venue.load_time_difference.reset_mock()
+    dry = BingXBroker(state_db=broker.state_db, run_id=RUN, costs=VenueCostConfig(), exchange=venue)
+    assert dry.preflight_live_account([SOL])["dry_run"]
+    venue.fetch_balance.assert_not_called()
+    venue.load_time_difference.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit_equity", [True, False])
+def test_reconciliation_uses_swap_equity_with_unrealized_pnl(adapter, explicit_equity):
+    broker, venue = adapter
+    ledger = PortfolioLedger(250)
+    ledger.positions[SOL] = Position(symbol=SOL, qty=1, avg_entry_price=100)
+    ledger.cash_usd = 150
+    venue.positions[SOL] = 1
+    if explicit_equity:
+        venue.fetch_balance.side_effect = None
+        venue.fetch_balance.return_value = {"total": {"USDT": 250}, "info": {"data": {"balance": {"equity": 260}}}}
+    else:
+        venue.fetch_balance.side_effect = None
+        venue.fetch_balance.return_value = {"total": {"USDT": 250}, "info": {}}
+        venue.fetch_positions = lambda: [{"symbol": SOL, "side": "long", "contracts": 1,
+                                          "contractSize": 1, "unrealizedPnl": 10}]
+    result = broker.reconcile(ledger, {SOL: 110})
+    assert result.ok and result.venue_equity_usd == 260
+    ledger.positions[SOL].qty = 0.999
+    with pytest.raises(ReconciliationError, match="positions"):
+        broker.reconcile(ledger, {SOL: 110})
+    venue.create_order.assert_not_called()
+
+
+def test_pending_order_resolves_from_history_and_unknown_pending_never_resends(adapter, monkeypatch):
+    broker, venue = adapter
+    monkeypatch.setattr("quantcore.execution.bingx_broker.time.sleep", lambda delay: None)
+    ledger = PortfolioLedger(250)
+    order = intent(SOL, 0.2)
+    venue.fail_after_fill = True
+    with pytest.raises(ConnectionError):
+        broker.submit_order(order, ledger, 100)
+    venue.visible_orders = False
+    with pytest.raises(PendingVenueOrder):
+        broker.submit_order(order, ledger, 100)
+    assert venue.create_order.call_count == 1
+    venue.visible_orders = True
+    actual = venue.orders[0].copy()
+    actual.pop("clientOrderId")
+    actual["clientOrderID"] = order.client_order_id
+    venue.fetch_orders.side_effect = [ccxt.RequestTimeout("mock"), [actual]]
+    fill = broker.submit_order(order, ledger, 100)
+    assert fill.qty == 0.2 and fill.reason.endswith("_recovered")
+    assert venue.create_order.call_count == 1 and venue.fetch_open_orders.call_count == 2
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    settings = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    settings["db_path"] = str(tmp_path / "quantcore_live.db")
+    settings["report_path"] = str(tmp_path / "live_canary_report.md")
+    cfg = tmp_path / "canary.yaml"
+    cfg.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    paper = tmp_path / "paper.db"
+    # Verification should not open or alter the project's paper DB.
+    paper.write_bytes(b"synthetic paper database sentinel")
+    symbols = yaml.safe_load(UNIVERSE.read_text(encoding="utf-8"))["top12_swap"]
+    venue = Exchange(symbols)
+    db_path = Path(settings["db_path"])
+    db = StateDB(db_path)
+    adapter = BingXBroker(state_db=db, run_id=RUN, costs=VenueCostConfig(),
+                          live=True, confirm_live=True, exchange=venue)
+    db.close()
+    candles = pd.DataFrame({
+        "timestamp": pd.date_range(LATEST - 362 * canary.BAR, LATEST + canary.BAR, freq="4h"),
+        "open": 100.0, "close": 100.0, "high": 101.0, "low": 99.0, "volume": 10_000.0,
+    })
+    store = Mock()
+    store.load_ohlcv.return_value = candles
+    store.load_funding.return_value = None
+    monkeypatch.setattr(canary, "ParquetStore", lambda path: store)
+    monkeypatch.setattr(MultiSpeedTSMOMStrategy, "compute_targets", lambda self, history, ts: {SOL: 0.3})
+    parameters = dict(live=True, confirm_live=True, config_path=cfg, universe_path=UNIVERSE,
+                      paper_db_path=paper, now_utc=NOW, broker=adapter)
+    yield venue, db_path, parameters
+    assert paper.read_bytes() == b"synthetic paper database sentinel"
+
+
+def seed(db_path, *, holding=False, old_bar=True):
+    db = StateDB(db_path)
+    try:
+        ledger = PortfolioLedger(250)
+        if holding:
+            ledger.positions[SOL] = Position(symbol=SOL, qty=0.5, avg_entry_price=100)
+            ledger.cash_usd = 200.0
+        db.save_engine_state(
+            run_id=RUN, updated_utc=datetime.now(timezone.utc), ledger_state=ledger.to_state_dict(),
+            risk_state={}, pending_targets={SOL: 0.3},
+        )
+        if old_bar:
+            ts = (LATEST - 5 * canary.BAR).to_pydatetime()
+            db.mark_bar_processed(RUN, ts, datetime.now(timezone.utc))
+    finally:
+        db.close()
+
+
+def test_live_only_steps_latest_closed_bar_and_is_idempotent(workspace):
+    venue, db_path, options = workspace
+    seed(db_path)
+    feed = Mock()
+    first = canary.run_live_canary_step(**options, feed=feed)
+    again = canary.run_live_canary_step(**options, feed=feed)
+    assert first["bars_processed"] == 1 and again["bars_processed"] == 0
+    assert venue.create_order.call_count == 1
+    assert first["live_vs_paper_gap"] is None
+    assert Path(options["config_path"].parent / "live_canary_report.md").is_file()
+    db = StateDB(db_path)
+    try:
+        rows = db.conn.execute("SELECT bar_ts FROM processed_bars ORDER BY bar_ts").fetchall()
+        assert rows == [((LATEST - 5 * canary.BAR).isoformat(),), (LATEST.isoformat(),)]
+    finally:
+        db.close()
+
+
+def test_cold_run_rejects_unknown_positions_before_account_mutation(workspace):
+    venue, _, options = workspace
+    venue.positions[SOL] = 1.0
+    with pytest.raises(ReconciliationError, match="unmanaged positions"):
+        canary.run_live_canary_step(**options, feed=Mock())
+    venue.set_position_mode.assert_not_called()
+    venue.create_order.assert_not_called()
+
+
+def test_interrupted_live_bar_recovers_fill_without_retransmission(workspace):
+    venue, db_path, options = workspace
+    seed(db_path)
+    venue.fail_after_fill = True
+    with pytest.raises(ConnectionError):
+        canary.run_live_canary_step(**options, feed=Mock())
+    recovered = canary.run_live_canary_step(**options, feed=Mock())
+    assert recovered["recovered_interrupted_batch"] and recovered["bars_processed"] == 0
+    assert venue.create_order.call_count == 1
+    assert recovered["new_fills"][0]["reason"].endswith("_recovered")
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+def test_kill_switch_and_emergency_send_only_reduce_only(workspace, emergency):
+    venue, db_path, options = workspace
+    seed(db_path, holding=True)
+    venue.positions[SOL] = 0.5
+    if emergency:
+        result = canary.emergency_flatten_canary(**options)
+        assert result["flatten_complete"] and result["permanent_halt"]
+    else:
+        Path("KILL_SWITCH").touch()
+        result = canary.run_live_canary_step(**options, feed=Mock())
+        assert result["kill_switch_active"]
+    assert not result["positions"]
+    assert venue.create_order.call_count == 1
+    call = venue.create_order.call_args.kwargs
+    assert call["params"]["reduceOnly"] is True and call["side"] == "sell"
+
+
+def test_cli_double_confirmation_and_chinese_cards(monkeypatch):
+    mocks = [Mock(), Mock()]
+    monkeypatch.setattr(cli, "run_live_canary_step", mocks[0])
+    monkeypatch.setattr(cli, "emergency_flatten_canary", mocks[1])
+    for command, function in zip(("live-step", "emergency-flatten"), mocks):
+        result = CliRunner().invoke(cli.app, [command, "--live"])
+        assert result.exit_code == 2 and "拒绝实盘" in result.output
+        function.assert_not_called()
+    card = {
+        "timestamp_utc": LATEST.isoformat(), "equity_usd": 251.0, "total_return_pct": 0.4,
+        "drawdown_pct": 0.02, "positions": [{"symbol": SOL, "qty": -1}], "reconciliation": {"ok": True},
+        "live_vs_paper_gap": {"return_gap_pp": 0.1, "avg_shortfall_gap_bps": -0.2},
+    }
+    rehearsal = format_live_canary_alert(card)
+    live = format_live_canary_alert({**card, "dry_run": False})
+    assert "演练战报" in rehearsal and "实盘战报" in live
+    assert all(text in live for text in ("UTC", "空 SOL", "对账：通过", "-0.20 bps", "回撤 2.00%"))
+
+
+def test_preflight_changes_unverified_modes_and_verifies_the_result(adapter):
+    broker, venue = adapter
+    venue.fetch_position_mode.side_effect = [{"hedged": True}, {"hedged": False}]
+    venue.fetch_margin_mode.side_effect = [{"marginMode": "isolated"}, {"marginMode": "cross"}]
+    result = broker.preflight_live_account([SOL])
+    assert result["ok"] and result["venue_equity_usd"] == 250
+    venue.set_position_mode.assert_called_once_with(False)
+    venue.set_margin_mode.assert_called_once_with("cross", SOL)
+    venue.create_order.assert_not_called()
+
+
+def test_unconfirmed_live_ack_never_creates_a_synthetic_fill(adapter):
+    broker, venue = adapter
+    ledger = PortfolioLedger(250)
+    venue.create_order.side_effect = None
+    venue.create_order.return_value = {"id": "ack-only", "status": "open", "filled": 0}
+    order = intent(SOL, 0.2)
+    with pytest.raises(PendingVenueOrder):
+        broker.submit_order(order, ledger, 100)
+    with pytest.raises(PendingVenueOrder):
+        broker.submit_order(order, ledger, 100)
+    assert broker.state_db.get_order_status(order.client_order_id) == "pending"
+    assert not ledger.fills and not ledger.positions
+    venue.create_order.assert_called_once()
+
+
+def test_paper_gap_uses_identical_start_and_end_and_preserves_database(tmp_path):
+    live_path = tmp_path / "live.db"
+    paper_path = tmp_path / "paper.db"
+    start = LATEST - canary.BAR
+    paper = StateDB(paper_path)
+    live = StateDB(live_path)
+    try:
+        paper_ledger, live_ledger = PortfolioLedger(300), PortfolioLedger(250)
+        paper.record_snapshot(canary.PAPER_RUN, paper_ledger.mark_to_market(start.to_pydatetime(), {}, halted=False))
+        live.record_snapshot(RUN, live_ledger.mark_to_market(start.to_pydatetime(), {}, halted=False))
+        paper_ledger.cash_usd = 306
+        live_ledger.cash_usd = 260
+        paper.record_snapshot(canary.PAPER_RUN, paper_ledger.mark_to_market(LATEST.to_pydatetime(), {}, halted=False))
+        live.record_snapshot(RUN, live_ledger.mark_to_market(LATEST.to_pydatetime(), {}, halted=False))
+        paper.close()
+        before = paper_path.read_bytes()
+        gap = canary._paper_gap(paper_path, live, RUN, LATEST)
+        assert gap["return_gap_pp"] == pytest.approx(2)
+        assert gap["window_start_bar_utc"] == start.isoformat()
+        assert gap["avg_shortfall_gap_bps"] is None
+        assert paper_path.read_bytes() == before
+    finally:
+        live.close()
+
+
+def test_dry_and_real_modes_cannot_share_a_live_client_or_race(workspace):
+    venue, db_path, options = workspace
+    with pytest.raises(ValueError, match="does not match"):
+        canary.run_live_canary_step(**{**options, "live": False, "confirm_live": True}, preflight_only=True)
+    with canary._writer_lock(db_path.resolve()):
+        with pytest.raises(RuntimeError, match="already running"):
+            canary.emergency_flatten_canary(**options)
+    venue.create_order.assert_not_called()
+    venue.fetch_balance.assert_not_called()
+
+
+def test_default_step_uses_a_separate_dry_run_account_and_no_private_calls(workspace):
+    venue, path, kwargs = workspace
+    db = StateDB(path)
+    try:
+        dry = BingXBroker(state_db=db, run_id=RUN, costs=VenueCostConfig(), exchange=venue)
+    finally:
+        db.close()
+    options = {key: value for key, value in kwargs.items() if key not in {"live", "confirm_live", "broker"}}
+    summary = canary.run_live_canary_step(**options, broker=dry, feed=Mock())
+    assert summary["dry_run"] and summary["run_id"].endswith("_dry_run")
+    assert summary["bars_processed"] == 1
+    venue.fetch_balance.assert_not_called()
+    venue.fetch_orders.assert_not_called()
+    venue.create_order.assert_not_called()
+    venue.set_leverage.assert_not_called()
+    db = StateDB(path)
+    try:
+        assert db.load_engine_state(RUN) is None
+        assert db.load_engine_state(RUN + "_dry_run") is not None
+    finally:
+        db.close()

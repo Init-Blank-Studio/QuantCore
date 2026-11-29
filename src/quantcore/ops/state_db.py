@@ -216,6 +216,7 @@ class StateDB:
         ledger_state: dict,
         risk_state: dict,
         pending_targets: dict[str, float],
+        commit: bool = True,
     ) -> None:
         """Atomically persist full ledger + risk + pending targets for crash-safe restarts."""
         self.conn.execute(
@@ -232,7 +233,8 @@ class StateDB:
                 json.dumps(pending_targets),
             ),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def commit_bar_atomic(
         self,

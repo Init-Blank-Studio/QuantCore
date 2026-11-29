@@ -1,0 +1,16 @@
+run_id: "live_canary_tsmom_multispeed"
+tier_id: "tsmom_multispeed"
+strategy_fingerprint: "1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf"
+timeframe: "4h"
+db_path: "data/quantcore_live.db"
+report_path: "reports/live_canary_report.md"
+execution_mode: "mode_a_per_symbol_min"
+per_symbol_min_floor_usd: 7.0
+venue_min_buffer: 1.10
+min_capital_usd: 150.0
+max_capital_usd: 350.0
+default_leverage: 2
+margin_mode: "cross"
+position_mode: "one_way"
+require_withdrawals_disabled: true
+reconcile_tolerance_usd: 2.0

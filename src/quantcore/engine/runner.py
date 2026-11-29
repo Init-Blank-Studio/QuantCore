@@ -111,6 +111,7 @@ class PortfolioEngine:
         persist_paper_fills: bool = False,
         estimated_funding_symbols: set[str] | None = None,
         unavailable_opens: set[str] | None = None,
+        min_notional_by_symbol: dict[str, float] | None = None,
     ) -> PortfolioSnapshot:
         """Execute one complete bar step identically across backtest, paper, and live."""
         py_ts: datetime = bar_ts.to_pydatetime()
@@ -185,7 +186,8 @@ class PortfolioEngine:
                 raw_targets=self.pending_targets,
                 ledger=self.ledger,
                 prices=open_prices,
-                min_notional_by_symbol=self.min_notional_by_symbol,
+                min_notional_by_symbol=(self.min_notional_by_symbol if min_notional_by_symbol is None
+                                        else min_notional_by_symbol),
             )
             for intent in decision.orders:
                 px = order_prices.get(intent.symbol)

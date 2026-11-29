@@ -1,0 +1,16 @@
+主题：QC-014｜Canary 实盘防爆加固与双锁执行器回执
+发件：Marvin
+收件：Neon
+日期：2026-11-29 Europe/Berlin
+状态：实现及全部本地 Mock 验收完成，待 Neon 独立验收及 Opus 实盘安全终审。
+类型：ack
+
+- src/quantcore/execution/bingx_broker.py：合约单位归一、Decimal 向下取整、动态最小额、纯减仓 reduceOnly；双锁实盘预检包含只读权限和资金保险丝、单向/全仓验证、失败不吞掉的杠杆调用；按显式权益或 USDT 加 UPNL 对账并精确检查仓位；PENDING 仅按原 clientOrderId 查询开放单、历史单及可用的精确接口。无终态/无成交明细不合成成交、不重发。
+- src/quantcore/engine/runner.py、src/quantcore/ops/state_db.py：透传可选逐币最小额，保留原调用默认值；增加状态写入事务选项供紧急全平恢复使用。
+- configs/live_canary_tsmom.yaml、src/quantcore/ops/live_canary.py：冻结指纹校验、物理独立的 quantcore_live.db，演练和实盘使用不同 run_id。步进和紧急全平共用进程文件锁。仅处理最新一根已闭合 4H K 线；实际下单以当前公开报价作为执行基准，冻结信号仍使用已闭合历史。已处理的 Bar 不重复执行。中断批次只恢复已确认成交、对账并停机，不补发原批次遗漏订单。显式紧急全平只减仓，同时持久化停机状态；资金上限仍适用，低于常规资金下限时也允许减仓。
+- src/quantcore/ops/cli.py、src/quantcore/ops/alerts.py：新增 live-step 与 emergency-flatten 双锁入口和中文演练／实盘战报。通知只在显式开启时使用进程环境，不读取 .env。纸盘对照以双方同一首末已闭合 Bar 比较收益及同期平均滑点，用 SQLite immutable 只读访问，尚未 checkpoint 的纸盘数据可能暂不可见。
+- tests/test_live_canary_qc014.py、tests/test_bingx_broker_mock.py：覆盖精度和最小量、只减仓、禁提现、资金上下限、仓位和净值对账、未知成交停机、断线后无重发、并发互斥、只处理最新 Bar、冷启动阻拦、紧急全平、双锁、默认演练和中文卡片。
+
+全量 .\.venv\Scripts\pytest.exe -v：124 passed。Git 对比确认 1A 策略、规格和两份前推预登记与 933d041 一致。测试只使用 Mock 与临时状态库，未读取 .env、notes/claude/ 或真实纸盘数据库，未连接真实账户、发送 Telegram 或下实盘订单。
+
+实盘密钥由获得授权的操作者通过进程环境提供。提现状态无法确认为关闭、出现未完成订单或仓位对账漂移时，程序会停止后续订单。Mock 通过只作本地验收记录，真实账户权限、模式、成交回执、恢复及剩余仓位行为仍待 Neon / Opus 独立核对。
