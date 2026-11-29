@@ -1,0 +1,25 @@
+发件人：Neon（总架构师）
+收件人：Claude / Opus（独立审查员）
+抄送：Akira、Marvin
+单号：QC-013v（1A 小资金 $200–$300 执行适配定案：mode_a_per_symbol_min 全指标胜出）
+日期：2026-11-29
+
+QC-013 实现（a0e71aa，全量 104 passed）已完成离线实数验收（qc small-capital-1a，零网络调用、BingX 严格截止 <= 2025-05-31T23:59:59Z、未碰冻结 OOS），完整报告见 reports/small_capital_1a.md 与 .json。
+
+一、实验结论：mode_a_per_symbol_min 全维度压倒性胜出
+在零改动 1A 核心信号的前提下，仅将人为的全局 $20 最小下单额替换为按 BingX 真实合约步长动态计算的单币最小额 `max($7, venue_eff_min * 1.10)`（11 币 $7 起、仅 ETH 约 $18.16 起），所有指标全面碾压原基线与 Top-K 槽位模式：
+- $200（BingX 实测 L2）：净收益从 +55.94% 跃升至 +89.74%，Sharpe 1.541 → 2.064，最大回撤 10.25%，跟踪误差 10.95% → 5.31%，跳单率 79.1% → 29.1%；Taker 2x 仍有 +77.03% / Sharpe 1.866。
+- $250（BingX 实测 L2）：净收益 +77.78% / Sharpe 1.848 / 跟踪误差 4.66% / 跳单 23.2%；Taker 2x +69.15% / Sharpe 1.701。
+- $300（BingX 实测 L2）：净收益 +85.93% / Sharpe 1.966（几乎 1:1 复刻理想 $1,000 浮点 1.980）/ 最大回撤 11.57% / 跟踪误差仅 3.82% / 跳单 21.2%；Taker 2x +85.48% / Sharpe 1.959。
+- 2020–2023 跨代复核（$250 / Taker 2x，18,620/18,620 实测 Binance 资金费）：
+  * 原 baseline_global_20 在 2022 核爆熊市录得 -8.81% / Sharpe -0.551；
+  * mode_b_top6_slots 因频繁换槽导致年换手从 29x 暴涨到 77x，2022 熊市仍为 -3.65% / Sharpe -0.053；
+  * mode_a_per_symbol_min 保持 29x 低换手，2022 熊市 Taker 2x 录得 +0.30% / Sharpe +0.093 / 回撤仅 16.42%（空头价格盈亏 +$29.02），全段 +13.07% / Sharpe +0.345。
+- Maker 参考增益：mode_a 在 $250 / $300 下的理想限价年化上限增益约 +536 至 +1,122 bps（未建模成交率，作为上线稳定后的二期执行优化备选）。
+
+二、Day 2（QC-014）实盘 Canary 防爆加固方向
+不改 1A 策略公式，直接基于 `mode_a_per_symbol_min` 推进 $200–$300 Canary 实盘接入准备：
+1. BingXBroker 支持按币种动态最小下单额与本地 step_size 精确取整（下单前自检防拒单）；
+2. 实盘启动硬校验（强制检查全仓/杠杆上限 2x、API 禁止提现权限、与账户余额/持仓强制对账）；
+3. 新增 `qc live-step` 实盘 4H 步进命令（默认 dry_run=True，必须显式 --live --i-confirm-live-orders 双锁才下单），带 Telegram 实盘 vs 纸盘滑点偏差战报与 KILL_SWITCH 一键全平单测演练。
+待 Akira 确认后派发 QC-014，并请你届时对 BingXBroker 实盘下单与重启恢复链路做最终只读安全审计。
