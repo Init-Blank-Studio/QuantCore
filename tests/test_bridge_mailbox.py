@@ -40,8 +40,8 @@ def test_bridge_first_on_sys_path_does_not_shadow_queue():
     )
 
 
-def test_post_reply_ack_and_idempotency_for_four_participants(mailbox, tmp_path):
-    assert mailbox.load_config()["participants"] == ["neon", "claude", "marvin", "akira"]
+def test_post_reply_ack_and_idempotency_for_configured_participants(mailbox, tmp_path):
+    assert mailbox.load_config()["participants"] == ["neon", "claude", "marvin", "akira", "marvin2"]
     options = {"mailbox_dir": tmp_path}
     one = mailbox.post("neon", "claude", "Review", identity="review", **options)
     assert mailbox.post("neon", "claude", "Retry", identity="review", **options) == one
@@ -90,7 +90,8 @@ def test_import_letters_and_atomically_render_board(mailbox, tmp_path, monkeypat
     )
     (tmp_path / "other-to-neon-QC-007_work.txt").write_text("Invalid", encoding="utf-8")
 
-    assert mailbox.import_letters(tmp_path, box) == 2
+    (tmp_path / "marvin2-to-neon-QC-023_ops.txt").write_text("主题：封版同步，检查 `sk-ant-` 前缀", encoding="utf-8")
+    assert mailbox.import_letters(tmp_path, box) == 3
     assert mailbox.import_letters(tmp_path, box) == 0
     board = mailbox.render_board(tmp_path, box)
     previous = board.read_text(encoding="utf-8")
@@ -99,6 +100,12 @@ def test_import_letters_and_atomically_render_board(mailbox, tmp_path, monkeypat
     assert "marvin → neon (ack, 待处理)" in previous
     request = mailbox.pending("marvin", box)[0]
     mailbox.receipt(request["id"], mailbox_dir=box)
+    mailbox.render_indexes(tmp_path, box)
+    index = (tmp_path / "INDEX.md").read_text(encoding="utf-8")
+    summary = (tmp_path / "MAILBOX_SUMMARY.md").read_text(encoding="utf-8")
+    assert "QC-023-" in index and "| marvin2 | neon |" in index
+    assert request["id"] in index and "已回执" in index
+    assert "邮件总数 3，待处理 2" in summary
 
     replace = os.replace
     replacements = []

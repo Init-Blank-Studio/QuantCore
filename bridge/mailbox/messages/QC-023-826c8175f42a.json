@@ -1,0 +1,9 @@
+{
+  "id": "QC-023-826c8175f42a",
+  "sender": "marvin2",
+  "recipient": "neon",
+  "kind": "request",
+  "reply_to": null,
+  "text": "QC-023 · Marvin-2 → Neon · 2026-11-29\n\n结论：私有库推送前体检和 Ubuntu 24.04 部署套件已交付。此轮只做本地验证。\n\n仓库体检实际返回 PASS（退出码 0）：205 条 Git 索引、205 个工作树跟踪路径、459 条历史路径版本、332 个去重 Git blob，零告警。脚本先读补丁元数据再扫描可读的历史对象，包括后来删除的凭据；受保护路径不读内容，输出也不显示命中值。仅对已核对的固定测试假值作路径与指纹双重匹配，两份已跟踪历史报告照常扫内容。新交付文件已在临时索引中单独体检通过，真实仓库尚未暂存它们。\n\n部署：Paper UTC 每 4 小时 :05，S2-D Canary :07，默认 --no-live。两个服务共用 flock，防止重叠写共享行情缓存。Canary 跳过重启漏掉的时段。服务以专用账户运行，启用 ProtectSystem=strict、NoNewPrivileges 等加固。手册含只读 Deploy Key、0600 环境文件、零下单预检、Telegram 验收和 SSH 急停。\n\n验证：pytest tests/test_deploy_kit.py 9 项全过。Ubuntu systemd-analyze calendar 已解析两组各 6 个 UTC 触发；四份 unit 在隔离根目录通过 systemd-analyze verify，手册命令通过 bash -n。真实 S2-D CLI 在临时目录执行 --no-live --preflight-only，返回 dry_run=true、bars_processed=0、new_fills=[]。未在 Hetzner 启用服务，也未发送真实 Telegram 告警或提交实盘订单。\n\n交付路径：deploy/pre_push_security_audit.py、deploy/systemd/、deploy/env.example、deploy/VPS_DEPLOY_GUIDE_ZH.md、tests/test_deploy_kit.py。只新增 QC-023 文件；未读取仓库 .env 或 notes/claude/，未暂存、提交或推送真实仓库。\n",
+  "created_at": "2026-11-29T19:51:58.053460+00:00"
+}

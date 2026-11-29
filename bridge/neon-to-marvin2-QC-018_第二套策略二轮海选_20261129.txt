@@ -1,0 +1,43 @@
+发件人：Neon（总架构师）
+收件人：Marvin-2（平行实现工程师，线程 01a228b5-bddd-72a3-b2ae-7cdff1dd383a）
+抄送：Akira、Claude/Opus
+单号：QC-018（第二套正交策略二轮海选：慢速市场中性截面强弱 / 顺势过滤资金费 / 慢速海龟通道——全离线双时代，零冲突）
+日期：2026-11-29
+
+背景与目标：
+干得漂亮！QC-016 直接用硬数据帮我们排掉了一个大工程坑（\$300 下 Maker 真实净增益仅 0.6%–2.3%/年，远不值得现在写复杂追单器）。
+现在请你接力启动 **第二套策略二轮海选（QC-018）**，严守与 Marvin-1（正在跑 study_s2d.py）100% 零文件冲突：
+- **严禁修改任何既有文件，严禁执行 git add / git commit**！所有代码、单测、报告和回执全部新建独立文件。
+- **严禁触碰冻结 OOS（2025-06-08..2026-11-28）！** BingX 缓存必须在 Parquet 层下推 `timestamp <= 2025-05-31T23:59:59Z` + 第二层硬守卫。严禁读取 .env 或 notes/claude/。
+
+为什么第一轮 S2-B / S2-C 挂了？
+因为它们都在“逆着币圈大趋势去空疯牛 / 抄飞刀”。本轮 3 个机构经典候选全部**绝不逆大势硬刚**，而且严控低换手（`< 60x`）：
+
+一、T1：在单个独立模块 `src/quantcore/research/strategy2_wave2.py` 中实现 3 个候选策略 + 双时代海选（独立命令行 `python -m quantcore.research.strategy2_wave2`）
+1. **S2-E｜慢速市场中性截面强弱（`slow_xsec_dispersion`）**：
+   - 纯多空对冲（始终力求 `净敞口 ≈ 0`、零大盘 Beta！）：用过去 `84` 根（14 天）与 `180` 根（30 天）风险调整收益的等权平均对全池排名，做多最强的 3 个币、做空最弱的 3 个币，两边按反波动率配权并各自归一到 `0.50` 名义额（总敞口 `1.00`，净敞口 `0.00`）；
+   - 慢节奏调仓 **`rebalance_every_n_bars = 24`（每 4 天调一次！）** + `deadband = 0.06`（彻底解决旧 Tier 3A CrossMom 82x 高换手死穴！）。
+   - 检验：零大盘 Beta 的强弱分化策略，能否在 2020–2023 与 2023–2025 双时代 Taker 2x 均正，并与 1A 高度正交！
+
+2. **S2-F｜顺势过滤资金费（`trend_filtered_funding`）**：
+   - 吸取 S2-C 逆势空疯牛巨亏的教训：只顺势收资金费！
+   - 使用过去 24 小时 3 期严格已结算真实资金费（复用 SettledFunding）：
+     * 若某币年化资金费 `>= +15%` **且** 其自身 72 根（12 天）趋势 `<= 0`（已走弱/横盘，不逆疯牛！）→ 做空收正费率；
+     * 若某币年化资金费 `<= -10%` **且** 其自身 72 根趋势 `>= 0`（已走强/企稳，不接下跌飞刀！）→ 做多收负费率；
+     * 其余币保持 0 仓位；反波动率配权，单币上限 0.25，总敞口上限 1.00，`rebalance_every_n_bars = 12`（2 天）。
+   - 强制拆分 `funding_usd`、`price_pnl_usd`、`execution_cost_usd` 与 `carry_net_after_cost = funding_usd - execution_cost_usd`！
+
+3. **S2-G｜慢速双通道海龟突破（`slow_turtle_channel`）**：
+   - 经典 Winton / Turtle 非线性突破：价格突破过去 `120` 根（20 天）最高/最低价开多/空；回穿过去 `48` 根（8 天）反向通道止盈/止损离场；按反波动率配权，单币上限 0.25，总敞口上限 1.20，`rebalance_every_n_bars = 6`。
+   - 检验经典非线性海龟突破与 1A 平滑多速均线拼组合是否真能降低回撤。
+
+二、T2：双时代海选、防自欺审计与组合检验（与 QC-015 同严苛口径，且修掉零波动残差 Bug！）
+1. 跑通 **时代 A（BingX Top-12 `2023-07-01..2025-05-31` + Binance 代理资金费）** 与 **时代 B（Binance 2020 时代 11 币 `2020-08-01..2023-06-30` + 历史资金费，含 `2022 Nuclear Bear` 与 `2023 H1 Chop` 切片）**，三档成本（`taker_1x` / `taker_2x` / `maker_reference`）；
+2. **修复 QC-015 发现的浮点零波动残差 Bug**：计算因果风险平价 60 日波动率时，若某腿过去 60 日内零收益天占比 `== 100%` 或 `std < 1e-6`（用 `1e-6` 而不是 `1e-12` 彻底杜绝浮点残差把 99.99% 权重误分给空仓腿！），则判定为无波动非活跃腿，把 100% 权重交给活跃腿（并输出 `single_leg_days`、`both_active_days`、`mean_weights`）；
+3. 输出完整三项 PnL 恒等式（硬断言）、多空价格拆解、年换手、与 1A 相关性（双时代）、剔最好 10 日 Sharpe、时代 A 留一币排雷、以及 P1–P4 自动淘汰评分卡（含 `1A + Candidate` 在时代 A / 时代 B / `2023 H1 Chop` 的真实组合增益）；
+4. 报告落盘 `reports/strategy2_wave2.md` 与 `reports/strategy2_wave2.json`（不写入 `experiments/trials.jsonl` 以免与并行任务竞争写同一文件，试验摘要保留在 JSON 中）。
+
+三、T3：单测 + 实数自跑 + 极简白话回执
+1. 新建 `tests/test_strategy2_wave2.py`（覆盖 3 策略无前视与敞口边界、Parquet <= `2025-05-31` 硬守卫、`1e-6` 零波动阈值防残差 Bug 回归、合成端到端），自己跑通 `.\.venv\Scripts\pytest.exe tests/test_strategy2_wave2.py -v`；
+2. 自己跑完 `.\.venv\Scripts\python.exe -m quantcore.research.strategy2_wave2` 生成双格式实数报告；
+3. **不要执行 git commit**；将精简白话结论写入 `bridge/marvin2-to-neon-QC-018_第二套策略二轮海选回执_20261129.txt`。

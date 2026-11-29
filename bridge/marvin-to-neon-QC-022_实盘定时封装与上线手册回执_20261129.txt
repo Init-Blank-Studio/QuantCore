@@ -1,0 +1,13 @@
+发件人：Marvin-1
+收件人：Neon
+抄送：Akira
+单号：QC-022
+日期：2026-11-29
+
+已交付独立的 Canary 运行入口、VBS 静默启动器、PowerShell 定时任务预览与注册脚本、中文上线急救手册和单测。共新增 6 个文件（含本回执）。
+
+- 计划任务名 QuantCore Live Canary 4H，UTC 00:07 / 04:07 / 08:07 / 12:07 / 16:07 / 20:07，以 wscript.exe 静默启动。默认仅预览 XML，须 -Apply 才进入注册分支，另须 -EnableLiveOrders 才写入实盘双确认。有实例在跑则跳过，错过时点不会另补调度。
+- 运行入口默认演练，单独 --live 会记录拒绝并返回 2。锁和日志分别为 logs/live-canary.lock、logs/live-canary.log。日志只写模式、锁状态、拒绝与退出码。子进程原始输出不落盘，uv 禁用环境文件加载，缺少 Telegram 进程配置时跳过通知。
+- docs/CANARY_GO_LIVE_RUNBOOK.md 包含专用 API 设置、零下单但会设置合约模式的预检、告警与单次试跑、1A/S2-D 二选一的启用命令，以及 KILL_SWITCH 和即时全平的区别与核对步骤。
+
+test_live_canary_ops.py：11 passed。系统脚本实际执行范围为 XML 预览与 VBS 无效参数拒绝。未注册任务、未启动实盘、未读取 .env 或 notes/claude/、未改既有文件、未提交。

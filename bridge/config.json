@@ -1,6 +1,6 @@
 {
   "project": "QuantCore",
-  "participants": ["neon", "claude", "marvin", "akira"],
+  "participants": ["neon", "claude", "marvin", "akira", "marvin2"],
   "id_prefix": "QC",
   "hourly_call_limit": 4,
   "timeout_sec": 180,

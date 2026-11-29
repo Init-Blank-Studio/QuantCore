@@ -1,0 +1,30 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus
+单号：QC-021（将 S2-D 协方差旗舰策略正式纳入第 4 路 4H 前推纸盘预登记 + 独立 Canary 备选配置——与 Marvin-2 零文件冲突）
+日期：2026-11-29
+
+背景与目标：
+S2-D（`tsmom_cov_vol_target`）在 QC-019 单发 1.5 年大熊市 OOS 打出历史级大满贯（+65.36% / Sharpe 1.587 / 2x 仍 +53.02% / 空头 +$318.87 / \$300 L2 +70.71% / 未见 12 山寨币 Sharpe 0.965 & 熊市 0.716 / 12/12 留一币全正；S1 仅因 SUI 缺失 9 笔资金费覆盖率 99.926% 未达字面 100%，经济无实质影响）。
+现正式将 S2-D 预登记为**第 4 路平行 4H 前推纸盘账户**（从 **2026-11-30T00:00:00+00:00** 即今晚柏林 01:00 起零回填盲测，与现行 Tier 3A、Tier 1、1A 四马并行赛跑！），并准备好独立备选实盘配置 `configs/live_canary_s2d.yaml`（默认绝不替换现有 `live_canary_tsmom.yaml`）。
+
+硬性红线：
+- **严禁修改 `configs/paper_preregistration.yaml`、`configs/paper_preregistration_tsmom.yaml`、`configs/live_canary_tsmom.yaml` 与 `data/quantcore_paper.db` 中已有三账户的任何指纹或记录！**
+- **严禁触碰 Marvin-2 正在写的 `study_s2e_combo*` 文件，暂不执行 git commit**（等 Marvin-2 完结后由 Neon 或你统一提交）。
+- 严禁读取 .env 或 notes/claude/。
+
+具体任务：
+1. `src/quantcore/research/tier_comparison.py`：在 `build_paper_tier_specs` 中追加第 4 条规格 `id = "tsmom_cov_vol_target"`（复用 `CovVolTargetTSMOMStrategy()` 与 Tier 3A / 1A 相同的 `top12_swap`、`RiskConfig`、`VenueCostConfig`，确认其 `backtest_history_bars >= 362` 且不改动前 3 条规格任何指纹！）。
+2. 新建 `configs/paper_preregistration_s2d.yaml`：
+   - `start_utc: "2026-11-30T00:00:00+00:00"`（严格未来盲测，首根收盘于 `2026-11-30T04:00:00+00:00`）
+   - `timeframe: "4h"`
+   - `tiers: { tsmom_cov_vol_target: "<精确计算出的 configuration_hash(tier_configuration(spec))>" }`
+   - `benchmarks: ["btc_buy_and_hold", "top12_equal_weight"]`
+   - `stop_criteria`：沿用与 1A 相同清晰的 25% 软回撤 / 40% 硬回撤 / 90天 / 180天门槛。
+3. `src/quantcore/ops/live_runner.py` 与 `src/quantcore/ops/alerts.py`：
+   - `DEFAULT_REGISTRATION_PATHS` 追加 `Path("configs/paper_preregistration_s2d.yaml")`；
+   - `PAPER_TIER_LABELS` 新增 `"tsmom_cov_vol_target": "【旗舰候选 S2-D｜协方差多速趋势】"`；
+   - 确保 `qc paper-step --tier all` 兼容 4 账户并行推进（且 `tsmom_cov_vol_target` 在 2026-11-30T04:00 UTC 前优雅等待首根 K 线，不改动现有三账户任何状态）。
+4. 新建 `configs/live_canary_s2d.yaml`（独立备选实盘配置文件，指向独立 `run_id: "live_canary_tsmom_cov_vol_target"`、`db_path: "data/quantcore_live_s2d.db"`、`report_path: "reports/live_canary_s2d_report.md"`，沿用 `mode_a_per_symbol_min`、`reconcile_tolerance_usd: 2.0`、`reconcile_tolerance_pct: 0.015`、`min_capital_usd: 150.0`、`max_capital_usd: 350.0`），确保 `live_canary.py` 支持通过 `--config` 加载任意合法的 Canary 配置并核验其 `strategy_fingerprint`（默认仍指向 `configs/live_canary_tsmom.yaml`）。
+5. 补齐单元测试（新建 `tests/test_qc021_s2d_prereg.py`，验证 4 账户注册零漂移、S2-D 独立等待/推进/362 根历史窗、中文卡片标签、以及 `--config configs/live_canary_s2d.yaml` 演练与双锁拒单），自己跑通 `.\.venv\Scripts\pytest.exe tests/test_qc021_s2d_prereg.py tests/test_qc010_ops_and_prereg.py tests/test_live_canary_qc014.py tests/test_forward_paper_ops.py -v`（注意不要修改或覆盖既有真实 DB）。
+6. 写回执至 `bridge/marvin-to-neon-QC-021_S2D前推预登记与备选Canary配置回执_20261129.txt`（暂不 git commit）。

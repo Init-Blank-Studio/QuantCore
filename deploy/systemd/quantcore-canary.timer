@@ -1,0 +1,12 @@
+[Unit]
+Description=Run QuantCore Canary at :07 after each 4H UTC close
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:07:00 UTC
+Unit=quantcore-canary.service
+AccuracySec=1s
+# Skip missed windows on reboot, including after a live cutover.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

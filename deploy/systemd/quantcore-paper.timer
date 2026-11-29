@@ -1,0 +1,11 @@
+[Unit]
+Description=Run QuantCore paper at :05 after each 4H UTC close
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:05:00 UTC
+Unit=quantcore-paper.service
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

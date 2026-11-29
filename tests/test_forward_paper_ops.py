@@ -112,8 +112,9 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
         report_path=tmp_path / "report.md",
     )
     first = live_runner.run_paper_update(**opts, now_utc=start + live_runner.BAR)
-    assert [t["bars_processed"] for t in first["tiers"].values()] == [1, 1, 0]
+    assert [t["bars_processed"] for t in first["tiers"].values()] == [1, 1, 0, 0]
     assert first["tiers"]["tsmom_multispeed"]["waiting_for_first_complete_bar"]
+    assert first["tiers"]["tsmom_cov_vol_target"]["waiting_for_first_complete_bar"]
     for tier in live_runner.PAPER_TIERS:
         account = first["tiers"][tier]
         assert account["daily_change_pct"] == account["drawdown_pct"] == 0.0
@@ -152,7 +153,7 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
         assert all(set(f) == {"symbol", "side", "qty", "fill_price"} for f in account["new_fills"])
     third = runner.invoke(cli.app, command)
     assert third.exit_code == 0, third.exception
-    assert third.output.count('"bars_processed": 0') == 3
+    assert third.output.count('"bars_processed": 0') == 4
     assert all(account["new_fills"] == [] for account in updates[1]["tiers"].values())
     assert all(updates[1]["tiers"][tier]["positions"] for tier in live_runner.PAPER_TIERS)
     send.assert_called_once()

@@ -1,0 +1,17 @@
+run_id: "live_canary_tsmom_cov_vol_target"
+tier_id: "tsmom_cov_vol_target"
+strategy_fingerprint: "ea1432c6ce4d22cb86de11cec5b9f1814287af03f1449554f42caf5ece4d9816"
+timeframe: "4h"
+db_path: "data/quantcore_live_s2d.db"
+report_path: "reports/live_canary_s2d_report.md"
+execution_mode: "mode_a_per_symbol_min"
+per_symbol_min_floor_usd: 7.0
+venue_min_buffer: 1.10
+min_capital_usd: 150.0
+max_capital_usd: 350.0
+default_leverage: 2
+margin_mode: "cross"
+position_mode: "one_way"
+require_withdrawals_disabled: true
+reconcile_tolerance_usd: 2.0
+reconcile_tolerance_pct: 0.015

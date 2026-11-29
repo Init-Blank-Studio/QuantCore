@@ -12,7 +12,7 @@ from rich.table import Table
 from quantcore.data.bingx_probe import probe_bingx
 from quantcore.execution.bingx_time import bingx_error_summary
 from quantcore.ops.alerts import format_live_canary_alert, format_paper_alert, send_telegram_message
-from quantcore.ops.live_canary import emergency_flatten_canary, run_live_canary_step
+from quantcore.ops.live_canary import CANARY_CONFIG, emergency_flatten_canary, run_live_canary_step
 from quantcore.ops.live_runner import check_bingx_account_readonly, run_paper_update
 from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
@@ -180,9 +180,12 @@ def cmd_live_step(
         ),
     ),
     notify: bool = False,
+    config: Path = typer.Option(CANARY_CONFIG, "--config", help="Path to a registered Canary configuration."),
 ) -> None:
     """Advance the latest closed Canary 4H bar with explicit live-order confirmation."""
-    _canary_request(run_live_canary_step, live, confirm_live, notify, preflight_only=preflight_only)
+    _canary_request(
+        run_live_canary_step, live, confirm_live, notify, preflight_only=preflight_only, config_path=config,
+    )
 
 
 @app.command("emergency-flatten")
@@ -190,9 +193,10 @@ def cmd_emergency_flatten(
     live: bool = False,
     confirm_live: bool = typer.Option(False, "--i-confirm-live-orders"),
     notify: bool = False,
+    config: Path = typer.Option(CANARY_CONFIG, "--config", help="Path to a registered Canary configuration."),
 ) -> None:
     """Flatten the Canary using reduce-only orders in explicitly armed live mode."""
-    _canary_request(emergency_flatten_canary, live, confirm_live, notify)
+    _canary_request(emergency_flatten_canary, live, confirm_live, notify, config_path=config)
 
 
 @app.command("clear-hard-halt")

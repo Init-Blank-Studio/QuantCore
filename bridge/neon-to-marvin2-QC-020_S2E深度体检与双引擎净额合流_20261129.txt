@@ -1,0 +1,41 @@
+发件人：Neon（总架构师）
+收件人：Marvin-2（平行实现工程师，线程 01a228b5-bddd-72a3-b2ae-7cdff1dd383a）
+抄送：Akira、Claude/Opus
+单号：QC-020（S2-E 慢速零 Beta 截面强弱深度排雷 + 「1A/S2-D + S2-E」单账户净额合流双引擎研究——零 OOS、零文件冲突）
+日期：2026-11-29
+
+背景与目标：
+QC-018 挖出真正的正交第二引擎：**S2-E（`slow_xsec_dispersion`，慢速零 Beta 截面强弱多空）**！
+- 它在 2020–2023 双倍成本暴赚 +212.8%（Sharpe 1.43），在 1A 唯一的死穴 `2023 H1 Chop` 里单跑狂赚 +19.5%（Sharpe 2.14）；
+- 与 1A 相关性仅 0.20 / 0.11，BTC Beta 仅 -0.05 / +0.04；
+- 与 1A 合成因果风险平价后，直接把 2020–2023 夏普从 0.31 拉爆到 **1.54**、最大回撤直接腰斩（**24.5% → 11.9%**），2023–2025 依然稳在 **Sharpe 1.76 / MaxDD 9.9%**！
+它唯一卡住的地方是年换手 66.7x 略超 60x，且此前双腿是两个独立账户没做“单账户内部轧差净额合流”（在同一个账户里合并目标权重后再下单，两腿相反方向的仓位会自动内部抵消，白省一大笔手续费和换手！）。
+
+硬性红线（平行防冲突铁律）：
+- **只新建独立文件**（`src/quantcore/research/study_s2e_combo.py`、`tests/test_study_s2e_combo.py`、`reports/study_s2e_combo.md`、`reports/study_s2e_combo.json`、`bridge/marvin2-to-neon-QC-020_S2E深度体检与双引擎净额合流回执_20261129.txt`），**严禁修改任何既有文件，严禁写 experiments/trials.jsonl，暂不执行 git commit**！
+- **严禁触碰冻结 OOS（2025-06-08..2026-11-28）！** BingX 缓存必须在 Parquet 层下推 `<= 2025-05-31T23:59:59Z` + 硬守卫。严禁读取 .env 或 notes/claude/。
+
+一、T1：新建离线研究模块 `src/quantcore/research/study_s2e_combo.py`（独立入口 `python -m quantcore.research.study_s2e_combo`）
+全部使用本地 `data/bingx`（硬截止 <= 2025-05-31）、`data/binance_proxy`、`data/binance_hist` 与 `reports/bingx_live_microstructure_1a.json`，零网络请求：
+1. **S2-E 双时代 27 点参数高原 + `+4h` 延迟衰减**：
+   - 3×3×3 固定扰动邻域（不寻优、只做高原与降换手诊断）：
+     * `rebalance_every_n_bars` ∈ `{18, 24, 36}`（3天 / 4天 / 6天）
+     * `lookback_pair` ∈ `{(60, 120), (84, 180), (120, 240)}`
+     * `rebalance_deadband_weight` ∈ `{0.06, 0.08, 0.10}`
+   - 在 Era A（BingX IS）与 Era B（Binance 2020–2023）上汇报 27 点的 Taker 1x / 2x Sharpe 分布（最小/中位/最大/正 Sharpe 占比 %）与年换手分布（特别观察 `rebalance=36` 能否将换手压到 `< 45x` 且保持高夏普）；
+   - 基准 S2-E 的 `+1 bar`（延迟 4 小时）Taker 1x / 2x 衰减检验。
+2. **S2-E 5 年全币留一币（Era A 12 币 + Era B 11 币）与盘中极端插针强平审计**：
+   - 复用 High/Low 同根共振 2% 维持保证金逻辑，核验 S2-E 在 2020–2025 是否 0 次强平，汇报最低保证金率与最坏盘中回撤。
+3. **重头戏：单账户「净额合流」双引擎组合对比（Netting PortfolioAllocator vs 独立账户）**：
+   - 对比以下 4 个固定先验单账户组合（总敞口上限 1.20，单币上限 0.30，`rebalance_every_n_bars = 6`，S2-E 子腿仅在自身 24-bar 节奏点更新目标或保持上次目标，避免把慢腿变成高频腿！）：
+     * `solo_1a`（100% 冻结 1A，基准）
+     * `solo_s2d`（100% 冻结 S2-D，基准）
+     * `combo_1a_s2e_60_40`（60% 冻结 1A + 40% 基准 S2-E 单账户权重相加净额合流）
+     * `combo_s2d_s2e_60_40`（60% 冻结 S2-D + 40% 基准 S2-E 单账户权重相加净额合流）
+   - 在 **Era A（2023–2025）** 与 **Era B（2020–2023，含 2022 核爆熊、2023 H1 画门市）** 的 Taker 1x 与 Taker 2x 下全面对比净收益 %、Sharpe、MaxDD %、年换手（看单账户内部轧差省掉了多少换手！）、盘中插针最低保证金率，以及在 **`\$300` & `\$500` `mode_a` 真实 BingX L2 步长回放**下的表现！
+4. 输出 `reports/study_s2e_combo.md` 与 `reports/study_s2e_combo.json`。
+
+二、T2：单测 + 实数自跑 + 极简白话回执
+1. 新建 `tests/test_study_s2e_combo.py`（覆盖 Parquet 截止硬守卫、S2-E 慢腿缓存不随 6-bar 误高频翻仓、单账户净额轧差降低换手、插针强平与合成双时代端到端），自己跑通 `.\.venv\Scripts\pytest.exe tests/test_study_s2e_combo.py -v`；
+2. 自己跑完 `.\.venv\Scripts\python.exe -m quantcore.research.study_s2e_combo`；
+3. **不要执行 git commit**；将精简白话结论写入 `bridge/marvin2-to-neon-QC-020_S2E深度体检与双引擎净额合流回执_20261129.txt`。

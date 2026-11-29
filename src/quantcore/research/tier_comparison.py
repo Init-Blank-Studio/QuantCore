@@ -31,6 +31,7 @@ from quantcore.strategies.base import BaseStrategy
 from quantcore.strategies.cross_momentum import CrossSectionalMomentumStrategy
 from quantcore.strategies.mean_reversion import PortfolioAllocator, RegimeMeanReversionStrategy
 from quantcore.strategies.trend_vol_target import TrendVolTargetStrategy
+from quantcore.strategies.tsmom_cov_vol_target import CovVolTargetTSMOMStrategy
 from quantcore.strategies.tsmom_multispeed import MultiSpeedTSMOMStrategy
 
 
@@ -45,11 +46,22 @@ class BuyAndHoldStrategy(BaseStrategy):
         return {self.symbol: 1.0} if self.symbol in history else {}
 
 
+S2D_TIER = CovVolTargetTSMOMStrategy.name
+
+
 def _strategy_parameters(value: Any) -> Any:
     if isinstance(value, BaseStrategy):
+        parameters = vars(value).copy()
+        if isinstance(value, CovVolTargetTSMOMStrategy):
+            # S2-D declares these behavioral defaults on its class. Pin them in
+            # its fingerprint without changing serialization for older tiers.
+            parameters.update({name: getattr(value, name) for name in (
+                "target_portfolio_ann_vol", "covariance_bars", "shrinkage",
+                "max_scale", "max_weight", "max_gross", "backtest_history_bars",
+            )})
         return {
             "class": type(value).__qualname__,
-            "parameters": {key: _strategy_parameters(item) for key, item in vars(value).items()},
+            "parameters": {key: _strategy_parameters(item) for key, item in parameters.items()},
         }
     if isinstance(value, (list, tuple)):
         return [_strategy_parameters(item) for item in value]
@@ -323,6 +335,14 @@ def build_paper_tier_specs(
         "symbols": top12_swap,
         "is_swap": True,
         "strategy": MultiSpeedTSMOMStrategy(),
+        "risk": baseline["risk"],
+        "costs": baseline["costs"],
+    }, {
+        "id": S2D_TIER,
+        "label": "Candidate S2-D: Covariance-Scaled Multi-Speed TSMOM Top-12 Swap",
+        "symbols": top12_swap,
+        "is_swap": True,
+        "strategy": CovVolTargetTSMOMStrategy(),
         "risk": baseline["risk"],
         "costs": baseline["costs"],
     }]

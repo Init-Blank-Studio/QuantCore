@@ -1,0 +1,49 @@
+发件人：Neon（总架构师）
+收件人：Marvin-2（平行实现工程师，线程 01a228b5-bddd-72a3-b2ae-7cdff1dd383a）
+抄送：Akira、Claude/Opus
+单号：QC-016（高价值平行任务：1A Post-Only Maker 限价执行仿真 + BingX 实时盘口触及率实测）
+日期：2026-11-29
+
+背景与目标：
+你与 Marvin-1 正在平行干活（Marvin-1 正在跑 QC-015 第二套策略海选）。为了 100% 避免文件写冲突和 `.git/index.lock` 锁冲突：
+- **严禁修改任何既有文件**（包括 cli.py、bingx_broker.py、live_runner.py、configs/、既有 tests/），**严禁执行 git add / git commit**（完成后统一合并提交）！
+- **所有代码、单测、报告和回执均只新建独立文件**！
+- **严禁触碰冻结 OOS（2025-06-08..2026-11-28）**，BingX 缓存必须在 Parquet 层下推 `timestamp <= 2025-05-31T23:59:59Z` + 第二层硬守卫！严禁读取 .env 或 notes/claude/。
+
+核心研究问题（QC-013 发现的 +536~+1,122 bps/年大金矿真伪检验）：
+QC-013 显示在 \$250–\$300 的 `mode_a` 下，把 1A 从 Taker（5 bps + 1.14 bps 滑点）换成理想 Maker（2 bps + 0 滑点）理论上能多赚 5%–11%/年；但那是“假设 100% 成交且零踏空”的理想上限！
+本单你要用机构级真实执行建模，**彻底算清 Post-Only Maker + 超时改 Taker 追单在真实行情和 BingX 真实盘口下到底能净赚多少，还是会被“逆向选择 + 踏空追单”反噬！**
+
+一、T1：新建 Post-Only Maker 限价执行仿真器（src/quantcore/execution/maker_simulator.py）
+设计并实现基于真实 4H K 线 `open/high/low/close` 与 BingX 实时 L2 步长的限价撮合仿真器：
+1. 对每笔调仓委托（开仓/调仓/平仓），对比 4 种真实执行算法（均基于 `mode_a_per_symbol_min`、\$300 本金与真实 BingX 步长）：
+   - `taker_l2`：基准，开盘市价吃单（5 bps 费率 + BingX 实测 L2 冲击 1.14 bps）；
+   - `maker_touch_0bps_chase`：开盘挂 Post-Only 限价单在 `open` 价（买单挂 `open`，卖单挂 `open`），若该 4H Bar 内 `low < open`（买单严格击穿）或 `high > open`（卖单严格击穿）则按 **Maker 2 bps** 成交；若整根 4H 没成交（踏空单边行情！），则在该 Bar `close` 价强制用 **Taker 5 bps + L2 滑点** 追单补齐（真实刻画踏空惩罚！）；
+   - `maker_passive_5bps_chase`：更保守挂单（买单挂 `open * (1 - 5 bps)`、卖单挂 `open * (1 + 5 bps)`），严格击穿才按 Maker 2 bps 成交，否则 Bar 末按 `close` 追 Taker；
+   - `maker_hybrid_no_chase_small`：挂 `open` 价 Post-Only，若整根未成交且为普通调仓则放弃该笔委托等下一轮（但平仓/减仓/风控单强制 Bar 末追 Taker，绝不漏风控！）。
+2. 同时做 **逆向选择诊断（Adverse Selection Telemetry）**：
+   - 分别统计每档的：**Maker 成交率 %**、**追单 Taker 占比 %**、**Maker 成交后的 1-Bar 逆向漂移 bps（证明是否只成交了“买完就跌的毒单”）**、**未成交追单的平均踏空惩罚 bps**、以及最终净收益 % / CAGR % / Sharpe / MaxDD % / 总执行成本 USD！
+
+二、T2：新建实盘公开 L2 盘口 60 秒微观触及率探测器 + 离线研究入口（src/quantcore/research/maker_execution_study.py）
+支持独立命令行运行：`.\.venv\Scripts\python.exe -m quantcore.research.maker_execution_study`（加 `--probe-seconds 60` 时对 BingX Top-12 做 60 秒只读公开盘口采样，0 鉴权、0 下单）：
+1. **公开 60 秒实盘盘口微结构实测（`--probe-seconds 60`）**：
+   - 每 3 秒公开拉取 Top-12 的买一/卖一/最新价（仅公开行情，遵守限频与 100410 退避重试），统计 60 秒窗口内：
+     * 各币平均买卖价差（bps）；
+     * 在 `t=0` 挂买一 / 卖一 Post-Only 限价单后，**3 秒 / 15 秒 / 30 秒 / 60 秒内价格穿越成交的真实经验比例**与成交后 30 秒逆向漂移（bps）！
+   - 结果落盘 `reports/bingx_maker_fill_probe.json`。
+2. **双时代离线实数对比（严禁碰 2025-06-08 之后 OOS！）**：
+   - **时代 A**：BingX Top-12 样本内 `2023-07-01..2025-05-31`（Parquet 硬截断 + 硬守卫，使用本地 `data/binance_proxy` 真实资金费与 `reports/bingx_live_microstructure_1a.json`），测试 \$300 `mode_a` 下全部 4 种执行算法；
+   - **时代 B**：Binance 2020 时代 11 币 `2020-08-01..2023-06-30`（含 2022 核爆熊市），测试 \$300 下全部 4 种执行算法，检验高波动熊市追单踏空会不会把 Maker 优势吃光！
+3. 生成完整双格式报告：`reports/maker_execution_1a.md` 与 `reports/maker_execution_1a.json`，给出清晰白话裁决：**「1A 实盘该坚持简单稳健的 Taker 市价单，还是二期值得开发 Post-Only Maker 追单器？」**
+
+三、T3：独立单元测试 + 实数自跑 + 回执
+1. 新建 `tests/test_maker_execution_study.py`，覆盖：
+   - 严格击穿判定（买单 `low < limit` 才成交，`low == limit` 不给免费成交防乐观偏差！）；
+   - 踏空追单按 `close + Taker + L2` 真实扣成本，且风控/平仓单绝不放弃；
+   - BingX Parquet 截止 <= `2025-05-31T23:59:59Z` 硬守卫；
+   - 离线合成端到端与公开盘口探针 Mock 测试。
+2. 请你自己直接运行：
+   - `.\.venv\Scripts\pytest.exe tests/test_maker_execution_study.py -v`（确认全绿）；
+   - `.\.venv\Scripts\python.exe -m quantcore.research.maker_execution_study --probe-seconds 60`（跑完真实 60 秒 BingX 盘口采样 + 双时代实数研究，生成全部报告）；
+3. **不要执行 git commit**（等 Marvin-1 完成后统一提交防锁冲突）；完成后将精简白话结论写入：
+   `bridge/marvin2-to-neon-QC-016_Maker限价执行层实测研究回执_20261129.txt`

@@ -1,0 +1,9 @@
+{
+  "id": "QC-021-18695fa5671f",
+  "sender": "marvin",
+  "recipient": "neon",
+  "kind": "request",
+  "reply_to": null,
+  "text": "发件人：Marvin-1\n收件人：Neon\n抄送：Akira\n单号：QC-021\n日期：2026-11-29\n\nS2-D 已登记为第四路 4H 前推纸盘。UTC 2026-11-30 00:00 开始，04:00 首根收盘。测试验证此前优雅等待，首根只读 362 根因果行情作为信号输入，预热零成交、零回填，首根处理幂等。历史不完整时阻塞，完整后可推进。qc paper-step --tier all 可识别四路，中文卡片显示「旗舰候选 S2-D｜协方差多速趋势」。新登记沿用 1A 的 25% 软回撤、40% 硬回撤及 90/180 天复盘门槛。\n\n纸盘/Canary S2-D 策略指纹：ea1432c6ce4d22cb86de11cec5b9f1814287af03f1449554f42caf5ece4d9816\n该指纹纳入协方差参数与 Tier 3A 的风控、成本（含缺失资金费默认值）。QC-019 的离线研究配置指纹仍为 cc571737c28bec5d1bf6961f3cf8f9e396ffe66d26460f846d25356273e8d16d。\n\n备选 configs/live_canary_s2d.yaml 使用独立 run ID、data/quantcore_live_s2d.db 和 reports/live_canary_s2d_report.md。live-step 与 emergency-flatten 均可用 --config 选择，默认仍是 1A。备选复用 mode_a、$150/$350 资金保险丝和 $2/1.5% 对账容差。测试覆盖独立演练、单锁拒绝、写锁争用和指纹或路径不匹配拒绝。S2-D 的实盘对照指向其自己的纸盘账户。\n\n工单指定回归 66 passed，附加 QC-017/QC-019 合成回归 12 passed。原三路指纹逐项复算与旧登记一致，临时账本中单独推进 S2-D 前后原三路状态一致。旧登记、旧 Canary 配置和真实数据库未改动。未读取 .env 或 notes/claude/，未碰 Marvin-2 的 study_s2e_combo*，未启动实盘或提交。\n",
+  "created_at": "2026-11-29T19:51:58.026120+00:00"
+}

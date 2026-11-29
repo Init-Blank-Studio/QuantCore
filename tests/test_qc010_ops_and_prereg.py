@@ -99,7 +99,7 @@ def test_default_registrations_and_1a_forward_window(tmp_path, monkeypatch):
     for file in ("universe.yaml", *(p.name for p in live_runner.DEFAULT_REGISTRATION_PATHS)):
         shutil.copyfile(ROOT / "configs" / file, config_dir / file)
     monkeypatch.chdir(tmp_path)
-    legacy_path, candidate_path = live_runner.DEFAULT_REGISTRATION_PATHS
+    legacy_path, candidate_path = live_runner.DEFAULT_REGISTRATION_PATHS[:2]
     universe_path = config_dir / "universe.yaml"
     legacy_before = legacy_path.read_bytes()
     old_doc = yaml.safe_load(legacy_before)
@@ -108,10 +108,10 @@ def test_default_registrations_and_1a_forward_window(tmp_path, monkeypatch):
     args = (universe["top4_spot"], universe["top12_spot"], universe["top12_swap"])
     original = build_tier_specs(*args)
     combined = build_paper_tier_specs(*args)
-    assert [tier_configuration(spec) for spec in combined[:-1]] == [tier_configuration(spec) for spec in original]
+    assert [tier_configuration(spec) for spec in combined[:len(original)]] == [tier_configuration(spec) for spec in original]
     historical = {spec["id"]: configuration_hash(tier_configuration(spec)) for spec in original}
     assert old_doc["tiers"] == {name: historical[name] for name in live_runner.PAPER_TIERS}
-    assert new_doc["tiers"][NEW_TIER] == configuration_hash(tier_configuration(combined[-1]))
+    assert new_doc["tiers"][NEW_TIER] == configuration_hash(tier_configuration(next(spec for spec in combined if spec["id"] == NEW_TIER)))
     assert live_runner._paper_plan(universe_path, candidate_path).start == START
 
     db_path = tmp_path / "paper.db"

@@ -22,7 +22,7 @@ from quantcore.engine.runner import PortfolioEngine
 from quantcore.execution.bingx_time import bingx_error_summary, sync_bingx_time
 from quantcore.execution.simulated import SimulatedBroker
 from quantcore.ops.state_db import StateDB
-from quantcore.research.tier_comparison import build_paper_tier_specs, tier_configuration
+from quantcore.research.tier_comparison import S2D_TIER, build_paper_tier_specs, tier_configuration
 
 
 def load_dotenv_file(
@@ -162,6 +162,7 @@ BAR = pd.Timedelta(hours=4)
 DEFAULT_REGISTRATION_PATHS = (
     Path("configs/paper_preregistration.yaml"),
     Path("configs/paper_preregistration_tsmom.yaml"),
+    Path("configs/paper_preregistration_s2d.yaml"),
 )
 PAPER_TIERS = ("tier3a_balanced_ls_swap", "tier1_conservative_top4_spot")
 
@@ -184,7 +185,7 @@ def _paper_plan(universe_path: Path, registration_path: Path) -> _PaperPlan:
     declared = registered["tiers"]
     if not isinstance(declared, dict) or not declared:
         raise ValueError("The preregistration must declare at least one paper tier")
-    allowed = {*PAPER_TIERS, "tsmom_multispeed"}
+    allowed = {*PAPER_TIERS, "tsmom_multispeed", S2D_TIER}
     specs = {
         spec["id"]: spec for spec in build_paper_tier_specs(
             universe["top4_spot"], universe["top12_spot"], universe["top12_swap"],
@@ -206,8 +207,9 @@ def _history_bars(spec) -> int:
 
 def _advance_paper(db, spec, prices, rates, start, latest):
     run_id = f"paper_{spec['id']}"
-    _, watermark = db.paper_bar_range(run_id)
-    if watermark and pd.Timestamp(watermark) < start:
+    first_bar, watermark = db.paper_bar_range(run_id)
+    first_checked = first_bar if spec["id"] == S2D_TIER else watermark
+    if first_checked and pd.Timestamp(first_checked) < start:
         raise ValueError(f"{run_id} already contains bars before the preregistered start")
     next_bar = pd.Timestamp(watermark) + BAR if watermark else start
     engine = PortfolioEngine(
@@ -221,7 +223,11 @@ def _advance_paper(db, spec, prices, rates, start, latest):
     missing = []
     blocked_at = None
     for timestamp in pd.date_range(next_bar, latest, freq=BAR):
-        missing = [symbol for symbol in spec["symbols"] if timestamp not in prices[symbol].index]
+        if spec["id"] == S2D_TIER:
+            window = pd.date_range(end=timestamp, periods=history_bars, freq=BAR)
+            missing = [symbol for symbol in spec["symbols"] if not window.isin(prices[symbol].index).all()]
+        else:
+            missing = [symbol for symbol in spec["symbols"] if timestamp not in prices[symbol].index]
         if missing:
             blocked_at = timestamp.isoformat()
             break

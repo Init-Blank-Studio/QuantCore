@@ -1,0 +1,34 @@
+[Unit]
+Description=QuantCore registered paper portfolios (4H)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quantcore
+Group=quantcore
+WorkingDirectory=/opt/quantcore
+StateDirectory=quantcore
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/quantcore
+Environment=UV_NO_DEV=1
+Environment=UV_CACHE_DIR=/var/lib/quantcore/uv/cache
+Environment=UV_PROJECT_ENVIRONMENT=/var/lib/quantcore/venv
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/opt/quantcore/.env
+ReadWritePaths=/opt/quantcore/data /opt/quantcore/reports
+TimeoutStartSec=20min
+# Paper and Canary refresh the same Parquet cache. Lock even when UTC triggers are offset.
+EnvironmentFile=/etc/quantcore/paper.env
+ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc paper-step --tier all --notify

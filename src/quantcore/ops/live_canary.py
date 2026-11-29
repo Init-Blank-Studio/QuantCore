@@ -25,7 +25,7 @@ from quantcore.execution.base import ReconciliationError, ReconciliationReport
 from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
 from quantcore.ops.state_db import StateDB
 from quantcore.risk.manager import RiskManager
-from quantcore.research.tier_comparison import build_paper_tier_specs, tier_configuration
+from quantcore.research.tier_comparison import S2D_TIER, build_paper_tier_specs, tier_configuration
 from quantcore.research.validate_1a import FINGERPRINT
 from quantcore.analytics.metrics import configuration_hash
 
@@ -35,6 +35,10 @@ UNIVERSE = Path("configs/universe.yaml")
 PAPER_DB = Path("data/quantcore_paper.db")
 DATA = Path("data")
 PAPER_RUN = "paper_tsmom_multispeed"
+CANARY_TARGETS = {
+    "tsmom_multispeed": (FINGERPRINT, "quantcore_live.db", "live_canary_report.md"),
+    S2D_TIER: ("ea1432c6ce4d22cb86de11cec5b9f1814287af03f1449554f42caf5ece4d9816", "quantcore_live_s2d.db", "live_canary_s2d_report.md"),
+}
 FLOOR_HALT_REASON = "Canary equity fell below min_capital_usd fuse; flattened & permanently halted"
 FLOOR_PENDING_REASON = "Canary equity fell below min_capital_usd fuse; permanently halted, verifying flatten"
 
@@ -60,30 +64,40 @@ class CanaryConfig(BaseModel):
     reconcile_tolerance_pct: float = Field(default=0.015, ge=0, le=1)
 
 
+def _same_path(first: Path, second: Path) -> bool:
+    return first == second or first.exists() and second.exists() and first.samefile(second)
+
+
 def _load_plan(config_path, universe_path, paper_db_path):
     config = CanaryConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
+    target = CANARY_TARGETS.get(config.tier_id)
     if (
-        config.run_id != "live_canary_tsmom_multispeed" or config.tier_id != "tsmom_multispeed"
-        or config.strategy_fingerprint != FINGERPRINT or config.timeframe != "4h"
+        target is None or config.run_id != f"live_canary_{config.tier_id}" or config.timeframe != "4h"
         or config.execution_mode != "mode_a_per_symbol_min" or config.margin_mode != "cross"
         or config.position_mode != "one_way" or config.default_leverage != 2
         or not config.require_withdrawals_disabled or config.min_capital_usd > config.max_capital_usd
     ):
         raise ValueError("Canary configuration does not match the frozen execution contract")
+    fingerprint, db_name, report_name = target
+    if config.strategy_fingerprint != fingerprint:
+        raise ValueError("Canary strategy fingerprint does not match the registered tier")
     live_path = config.db_path.resolve()
-    if config.report_path.resolve().name != "live_canary_report.md":
-        raise ValueError("Unexpected Canary report path")
-    if live_path.name != "quantcore_live.db":
-        raise ValueError("Canary state must use quantcore_live.db")
+    if config.report_path.resolve().name != report_name:
+        raise ValueError("Unexpected Canary report path for the selected tier")
+    if live_path.name != db_name:
+        raise ValueError(f"Canary state must use {db_name}")
     for paper_path in (paper_db_path.resolve(), PAPER_DB.resolve()):
-        if live_path == paper_path or live_path.exists() and paper_path.exists() and live_path.samefile(paper_path):
+        if _same_path(live_path, paper_path):
             raise ValueError("Canary and paper databases must be physically distinct")
+    for _, other_db, _ in CANARY_TARGETS.values():
+        if other_db != db_name and _same_path(live_path, (DATA / other_db).resolve()):
+            raise ValueError("Canary tier databases must be physically distinct")
     universe = yaml.safe_load(universe_path.read_text(encoding="utf-8"))
     spec = next(row for row in build_paper_tier_specs(
         universe["top4_spot"], universe["top12_spot"], universe["top12_swap"],
     ) if row["id"] == config.tier_id)
-    if configuration_hash(tier_configuration(spec)) != FINGERPRINT:
-        raise ValueError("Frozen 1A strategy fingerprint mismatch")
+    if configuration_hash(tier_configuration(spec)) != config.strategy_fingerprint:
+        raise ValueError("Frozen Canary strategy fingerprint mismatch")
     return config, spec
 
 
@@ -142,8 +156,8 @@ def _preflight(config, broker, symbols, *, cold=False, emergency=False, prices=N
     )
 
 
-def _closed_bar(store, feed, symbols, latest):
-    earliest = latest - 362 * BAR
+def _closed_bar(store, feed, symbols, latest, history_bars):
+    earliest = latest - history_bars * BAR
     grid = pd.date_range(earliest, latest, freq=BAR)
     opens, closes, history, funding = {}, {}, {}, {}
     for symbol in symbols:
@@ -305,7 +319,7 @@ def _guard_open_orders(broker):
         raise ReconciliationError("BingX still has open orders; resolve them before starting a Canary batch")
 
 
-def _paper_gap(path, db, run_id, latest):
+def _paper_gap(path, db, run_id, latest, *, paper_run=PAPER_RUN):
     if not path.is_file():
         return None
     first = db.conn.execute(
@@ -336,9 +350,9 @@ def _paper_gap(path, db, run_id, latest):
     try:
         connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
         try:
-            paper_start = equity_at(connection, PAPER_RUN, first)
-            paper_end = equity_at(connection, PAPER_RUN, last)
-            paper_shortfall = shortfall(connection, PAPER_RUN)
+            paper_start = equity_at(connection, paper_run, first)
+            paper_end = equity_at(connection, paper_run, last)
+            paper_shortfall = shortfall(connection, paper_run)
         finally:
             connection.close()
     except sqlite3.DatabaseError:
@@ -459,7 +473,7 @@ def _execute_closed_bar(engine, broker, latest, opens, closes, history, observed
     original_risk = engine.risk_manager.config
     current_equity = engine.ledger.equity(opens)
     scale = min(1.0, cap_usd / current_equity) if cap_usd is not None and current_equity > 0 else 1.0
-    history = {symbol: frame.tail(362) for symbol, frame in history.items()}
+    history = {symbol: frame.tail(engine.strategy.backtest_history_bars) for symbol, frame in history.items()}
     if prepare_signal and not (
         engine.risk_manager.halted or engine.risk_manager.permanent_halt or engine.risk_manager.kill_switch_active()
     ):
@@ -536,7 +550,7 @@ def run_live_canary_step(
             _guard_open_orders(broker)
             store = ParquetStore(data_path)
             feed = feed if feed is not None else BingXFeed(store=store)
-            opens, closes, history, observed = _closed_bar(store, feed, symbols, latest)
+            opens, closes, history, observed = _closed_bar(store, feed, symbols, latest, spec["strategy"].backtest_history_bars)
             account = None
             if is_live:
                 # Orders use current marks. Signal inputs end at the newest closed candle.
@@ -582,7 +596,9 @@ def run_live_canary_step(
                 sizing_equity_cap_usd=config.max_capital_usd if cap_active else None,
             )
             if is_live:
-                summary["live_vs_paper_gap"] = _paper_gap(paper_db_path, db, broker.run_id, latest)
+                summary["live_vs_paper_gap"] = _paper_gap(
+                    paper_db_path, db, broker.run_id, latest, paper_run=f"paper_{config.tier_id}",
+                )
             _write_report(config, summary)
             return summary
         finally:

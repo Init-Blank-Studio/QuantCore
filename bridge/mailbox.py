@@ -73,6 +73,8 @@ def check_no_secrets(text: str, config: dict[str, Any]) -> None:
             inspected = inspected.replace(f"（如 {marker}）", "").replace(f'"{marker}"', "")
             pattern = re.escape(marker[:-1]) + r"\s*="
         else:
+            # A bare, code-quoted prefix can document the scanner rule.
+            inspected = inspected.replace(f"`{marker}`", "")
             pattern = re.escape(marker)
         if re.search(pattern, inspected):
             raise ValueError("Refused to handle text containing a potential credential")
@@ -267,6 +269,35 @@ def render_board(
     return board_path
 
 
+def render_indexes(
+    bridge_dir: Path = BRIDGE_DIR,
+    mailbox_dir: Path = MAILBOX_DIR,
+    config_path: Path = CONFIG_PATH,
+) -> None:
+    """Refresh the Markdown message index and unread counts from the local mailbox."""
+    messages = all_messages(mailbox_dir)
+    participants = load_config(config_path)["participants"]
+    unread = dict.fromkeys(participants, 0)
+    index = ["# QuantCore 邮件索引", "", "| 邮件 | 发件人 | 收件人 | 类型 | 状态 |",
+             "|---|---|---|---|---|"]
+    for message in messages:
+        identity = message["id"]
+        sender = message["sender"]
+        recipient = message["recipient"]
+        read = (mailbox_dir / "receipts" / f"{identity}.json").exists()
+        if not read:
+            unread[recipient] = unread.get(recipient, 0) + 1
+        status = "已回执" if read else "待处理"
+        index.append(f"| [{identity}](mailbox/messages/{identity}.json) | {sender} | {recipient} | "
+                     f"{message['kind']} | {status} |")
+    summary = ["# QuantCore 邮箱摘要", "", f"邮件总数 {len(messages)}，待处理 {sum(unread.values())}。",
+               "", "| 收件人 | 待处理 |", "|---|---:|",
+               *(f"| {participant} | {count} |" for participant, count in unread.items()),
+               "", "[邮件索引](INDEX.md) · [留言板](留言板.txt)"]
+    save_text_atomic(bridge_dir / "INDEX.md", "\n".join(index) + "\n")
+    save_text_atomic(bridge_dir / "MAILBOX_SUMMARY.md", "\n".join(summary) + "\n")
+
+
 def main() -> None:
     cfg = load_config()
     participants = cfg["participants"]
@@ -283,6 +314,7 @@ def main() -> None:
     import_letters()
 
     if args.action == "sync":
+        render_indexes()
         print(json.dumps({"synced": True, "total_messages": len(all_messages())}, ensure_ascii=False))
     elif args.action == "status":
         print(

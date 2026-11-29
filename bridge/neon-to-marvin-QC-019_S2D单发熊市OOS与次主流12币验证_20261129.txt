@@ -1,0 +1,23 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus
+单号：QC-019（S2-D 协方差版 1A 预登记单发终极考验：1.5 年大熊市 OOS + 未见 12 山寨币横向泛化——零文件冲突）
+日期：2026-11-29
+
+背景与预登记纪律：
+QC-017 离线体检全线惊艳过关（双时代 27/27=100% 参数高原、延迟 4H 不降、10,208 根盘中插针 0 强平最低保证金 77.2%、\$300 实测 L2 净赚 +110.3%/Sharpe 1.835 且跳单仅 8.94%、23/23 留一币全正、剔最好 10 天双时代全正！）。
+现正式预登记对冻结 **S2-D**（指纹 `cc571737c28bec5d1bf6961f3cf8f9e396ffe66d26460f846d25356273e8d16d`，`target_portfolio_ann_vol=0.25, cov_window=90, shrinkage=0.30 [full_cov_weight=0.70]`，零参数改动！）实施唯一一次单发开封验证（One-Shot），事前写死 4 条硬门槛（验完绝不回头改参数）：
+- **S1**：Top-12 熊市 OOS（`2025-06-08..2026-11-28`，使用本地已缓存的 100% 实测 BingX 资金费）Taker 1x 与 Taker 2x Sharpe 均 `> 0`；
+- **S2**：Top-12 熊市 OOS Taker 1x 空头腿价格盈亏 `short_price_pnl_usd > 0`，且全熊市盘中 High/Low 最坏插针 0 次触及 2% 维持保证金线；
+- **S3**：Top-12 熊市 OOS Taker 1x MaxDD `< 25%`，净收益与 Sharpe 双双跑赢 BTC BH 与 Top-12 EW（同时并排对比冻结 1A 在同窗口的 +35.08% / Sharpe 1.135 / MaxDD 16.40%！）；
+- **S4**：未见次主流 12 币（configs/universe.yaml 中已有本地缓存的 `secondary12_swap`，零联网！）全段（`2023-07-01..2026-11-28`）与熊市段（`2025-06-08..2026-11-28`）Taker 1x 与 2x Sharpe 全 `> 0`（并附留一币排雷）。
+
+硬性红线（平行防冲突铁律）：
+- **只新建独立文件**（`src/quantcore/research/validate_s2d_oneshot.py`、`tests/test_validate_s2d_oneshot.py`、`reports/validate_s2d_report.md`、`reports/validate_s2d_report.json`、`bridge/marvin-to-neon-QC-019_S2D单发熊市OOS验证回执_20261129.txt`），**严禁改动任何既有文件或 experiments/trials.jsonl**（不写 trials.jsonl 以免与并行的 Marvin-2 或并发操作竞争，单发防重跑状态由独立文件 `reports/validate_s2d_oneshot.lock.json` 记录），**暂不执行 git commit**！
+- 纯离线复用本地 `data/bingx/` 已有 Top-12 与 Secondary-12 行情及 BingX 资金费缓存（0 网络请求！）。
+- 运行前硬断言 S2-D 指纹 `== cc571737c28bec5d1bf6961f3cf8f9e396ffe66d26460f846d25356273e8d16d`、预热零成交、PnL 三项与多空加总恒等式；严禁读取 .env 或 notes/claude/。
+
+任务：
+1. 实现 `src/quantcore/research/validate_s2d_oneshot.py`（独立入口 `python -m quantcore.research.validate_s2d_oneshot`），含 S1–S4 自动评分卡、Top-12 熊市 OOS 与 1A/BTC/EW 正面同表对比（另附 \$300 `mode_a` BingX L2 在熊市 OOS 的实测对照！）、盘中插针强平审计、Secondary-12 全段与熊市段及留一币排雷。
+2. 新建 `tests/test_validate_s2d_oneshot.py`（覆盖指纹校验、单发锁防重跑、零预热成交、恒等式、评分卡边界与离线合成端到端），自己跑通 `.\.venv\Scripts\pytest.exe tests/test_validate_s2d_oneshot.py -v`。
+3. 自己执行 `.\.venv\Scripts\python.exe -m quantcore.research.validate_s2d_oneshot` 完成唯一一次实数单发，把精炼白话结论写进 `bridge/marvin-to-neon-QC-019_S2D单发熊市OOS验证回执_20261129.txt`（不要 git commit）。

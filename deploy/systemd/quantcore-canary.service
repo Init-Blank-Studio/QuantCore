@@ -1,0 +1,38 @@
+[Unit]
+Description=QuantCore S2-D Canary (dry run by default)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quantcore
+Group=quantcore
+WorkingDirectory=/opt/quantcore
+StateDirectory=quantcore
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/quantcore
+Environment=UV_NO_DEV=1
+Environment=UV_CACHE_DIR=/var/lib/quantcore/uv/cache
+Environment=UV_PROJECT_ENVIRONMENT=/var/lib/quantcore/venv
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/opt/quantcore/.env
+ReadWritePaths=/opt/quantcore/data /opt/quantcore/reports
+TimeoutStartSec=20min
+# Paper and Canary refresh the same Parquet cache. Lock even when UTC triggers are offset.
+# Keep this file root:root 0600. PID 1 reads it before dropping privileges.
+EnvironmentFile=/etc/quantcore/canary.env
+ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc live-step --config configs/live_canary_s2d.yaml --no-live --notify
+# For approved live cutover, use a systemctl edit drop-in, reset ExecStart=,
+# and set the new command to the following (remove the leading comment):
+# ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen qc live-step --config configs/live_canary_s2d.yaml --live --i-confirm-live-orders --notify
