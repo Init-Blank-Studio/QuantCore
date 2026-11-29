@@ -23,7 +23,7 @@ CONFIG_PATH = BRIDGE_DIR / "config.json"
 LETTER_PATTERN = re.compile(r"^([a-z0-9_-]+)-to-([a-z0-9_-]+)-([A-Z]+-[0-9]+[a-z]*)_.*\.txt$")
 
 CREDENTIAL_ASSIGNMENT = re.compile(
-    r'(?<![\w-])["\x27]?(?:api_?key|api_?secret|secret|bot_token)["\x27]?[ \t]*[:=][ \t]*'
+    r'(?<![\w-])["\x27]?(?:[A-Za-z0-9]+_)*(?:api_?key|api_?secret|secret|bot_token)["\x27]?[ \t]*[:=][ \t]*'
     r'["\x27]?[A-Za-z0-9_./+=:@%~-]{16,}',
     re.IGNORECASE,
 )

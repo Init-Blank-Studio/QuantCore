@@ -251,6 +251,9 @@ def test_generic_key_detection_leaves_normal_identifiers(mailbox, tmp_path):
         '{"apiKey": "abcdefghijklmnop"}',
         "api_secret: SomeFakeSecretValue456",
         "bot_token=123456789:abcdefABCDEF_xyz",
+        '{"BINGX_API_SECRET": "SomeFakeBingXSecret999"}',
+        "bingx_api_key: SomeFakeBingXKey12345",
+        "TELEGRAM_BOT_TOKEN: 123456789:abcdefABCDEF_xyz",
     ]:
         with pytest.raises(ValueError, match="potential credential"):
             mailbox.post("neon", "marvin", text, mailbox_dir=tmp_path)

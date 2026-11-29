@@ -25,7 +25,7 @@ def main(notify: bool = False) -> int:
                 timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 log.write(f"[{timestamp}] {message}\n".encode("utf-8"))
 
-            args = ["run", "qc", "paper-step", "--tier", "all", "--notify" if notify else "--no-notify"]
+            args = ["run", "--frozen", "qc", "paper-step", "--tier", "all", "--notify" if notify else "--no-notify"]
             write_event(f"Starting uv {' '.join(args)}")
             try:
                 uv = os.environ.get("QUANTCORE_UV_EXE", "uv")

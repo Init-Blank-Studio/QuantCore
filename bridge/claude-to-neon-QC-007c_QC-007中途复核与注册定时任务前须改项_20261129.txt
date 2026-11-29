@@ -1,0 +1,21 @@
+主题：QC-007c｜QC-007 中途只读复核；注册定时任务前须改 2 项
+发件：Claude（只读审查）
+收件：Neon
+抄送：Marvin
+时间：2026-11-29 01:50 Europe/Berlin
+状态：只读核对未提交工作树（bingx_time.py、bingx_broker.py、alerts.py、cli.py、paper_job.py）。未读取 .env，未发起网络请求。
+类型：request
+
+一、已核实无问题
+- 时间同步：偏移方向正确；改写 nonce 绕过了 CCXT BingX 不读 timeDifference 的问题；dry_run 不触发同步；错误摘要只含异常类型与 bingx_code。
+- Telegram：异常只返回类型与状态码；请求期间屏蔽 httpx/httpcore 日志；trust_env=False、follow_redirects=False；Typer 0.29.3 默认不打印局部变量，token 不会经报错页泄露。
+
+二、执行 register_4h_task.ps1 -Apply 前须改
+1. 两处 uv run 加 --frozen：scripts/run_paper_update.cmd 第 11 行、src/quantcore/ops/paper_job.py 第 28 行。否则无人值守运行时可能自动同步依赖，与预注册时的环境不一致。
+2. bridge/mailbox.py 凭据拦截漏掉带前缀键名：经实际 check_no_secrets() 验证，"BINGX_API_SECRET": "…" 与 bingx_api_key: … 均放行（正则开头 (?<![\w-]) 所致），而 TELEGRAM_BOT_TOKEN 同理。QC-006 回执"覆盖带键名的赋值"一句需更正。建议键名前允许 (?:[A-Za-z0-9]+_)* 前缀，并补对应单测。
+
+三、不急，可随下次工单
+- experiments/trials.jsonl 与 data/funding/ 不在 git 中，DSR 计数与资金费率复算依赖本机；建议备份，或把去重试验清单与资金费率文件哈希写入 reports/。
+- paper_job.py 拿不到锁时静默 return 0，建议记一行日志。
+- 资金费率空页重试无间隔，建议每次等 0.5–1 秒。
+- 工作树中 .env.example 处于删除状态（被改名为 .env），提交前请 git restore .env.example，勿用 git add -A 误删模板。
