@@ -83,7 +83,7 @@ def cmd_test_telegram() -> None:
 
 @app.command("paper-step")
 def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap", notify: bool = False) -> None:
-    """Advance a registered paper tier or both tiers (--tier all) using closed UTC bars."""
+    """Advance one registered paper tier or all tiers using closed UTC bars."""
     try:
         res = run_paper_update(tier_id=tier)
     except Exception as exc:
@@ -93,7 +93,8 @@ def cmd_paper_step(tier: str = "tier3a_balanced_ls_swap", notify: bool = False) 
     console.print_json(data=res)
     updates = res["tiers"].values() if tier == "all" else (res,)
     blocked = any(update["blocked_at_utc"] for update in updates)
-    if notify and (blocked or any(update["bars_processed"] or update["halt_triggered"] for update in updates)):
+    waiting = tier != "all" and res.get("waiting_for_first_complete_bar", False)
+    if notify and (blocked or waiting or any(update["bars_processed"] or update["halt_triggered"] for update in updates)):
         console.print_json(data=send_telegram_message(format_paper_alert(res)))
     if blocked:
         raise typer.Exit(code=2)

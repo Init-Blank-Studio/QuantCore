@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -13,6 +14,7 @@ import ccxt
 import pandas as pd
 import yaml
 
+from quantcore.analytics.attribution import bar_price_pnl, equal_weight_daily_returns
 from quantcore.analytics.metrics import configuration_hash
 from quantcore.data.bingx_feed import BingXFeed
 from quantcore.data.store import ParquetStore
@@ -20,7 +22,7 @@ from quantcore.engine.runner import PortfolioEngine
 from quantcore.execution.bingx_time import bingx_error_summary, sync_bingx_time
 from quantcore.execution.simulated import SimulatedBroker
 from quantcore.ops.state_db import StateDB
-from quantcore.research.tier_comparison import build_tier_specs, tier_configuration
+from quantcore.research.tier_comparison import build_paper_tier_specs, tier_configuration
 
 
 def load_dotenv_file(env_path: Path = Path(".env")) -> dict[str, str]:
@@ -156,23 +158,49 @@ def check_bingx_account_readonly(env_path: Path = Path(".env")) -> dict[str, Any
 
 
 BAR = pd.Timedelta(hours=4)
+DEFAULT_REGISTRATION_PATHS = (
+    Path("configs/paper_preregistration.yaml"),
+    Path("configs/paper_preregistration_tsmom.yaml"),
+)
 PAPER_TIERS = ("tier3a_balanced_ls_swap", "tier1_conservative_top4_spot")
 
 
-def _paper_plan(universe_path: Path, registration_path: Path):
+@dataclass
+class _PaperPlan:
+    start: pd.Timestamp
+    specs: dict[str, dict[str, Any]]
+    fingerprint: str
+    top12_swap: list[str]
+    stop_criteria: dict[str, Any]
+
+
+def _paper_plan(universe_path: Path, registration_path: Path) -> _PaperPlan:
     universe = yaml.safe_load(universe_path.read_text(encoding="utf-8"))
     registered = yaml.safe_load(registration_path.read_text(encoding="utf-8"))
     start = pd.to_datetime(registered["start_utc"], utc=True)
-    if start != start.floor("4h") or registered["timeframe"] != "4h":
+    if pd.isna(start) or start != start.floor("4h") or registered["timeframe"] != "4h":
         raise ValueError("The registered start must align with the 4H UTC grid")
-    if tuple(registered["tiers"]) != PAPER_TIERS:
-        raise ValueError("The preregistration must contain the primary and control tiers")
-    specs = build_tier_specs(universe["top4_spot"], universe["top12_spot"], universe["top12_swap"])
-    specs = {spec["id"]: spec for spec in specs if spec["id"] in PAPER_TIERS}
-    for tier, fingerprint in registered["tiers"].items():
-        if configuration_hash(tier_configuration(specs[tier])) != fingerprint:
+    declared = registered["tiers"]
+    if not isinstance(declared, dict) or not declared:
+        raise ValueError("The preregistration must declare at least one paper tier")
+    allowed = {*PAPER_TIERS, "tsmom_multispeed"}
+    specs = {
+        spec["id"]: spec for spec in build_paper_tier_specs(
+            universe["top4_spot"], universe["top12_spot"], universe["top12_swap"],
+        )
+        if spec["id"] in allowed
+    }
+    for tier, fingerprint in declared.items():
+        if tier not in specs or configuration_hash(tier_configuration(specs[tier])) != fingerprint:
             raise ValueError(f"Configuration drift from paper preregistration for {tier}")
-    return start, specs, configuration_hash(registered)
+    return _PaperPlan(
+        start, {tier: specs[tier] for tier in declared}, configuration_hash(registered),
+        universe["top12_swap"], registered.get("stop_criteria") or {},
+    )
+
+
+def _history_bars(spec) -> int:
+    return max(300, int(getattr(spec["strategy"], "backtest_history_bars", 300)))
 
 
 def _advance_paper(db, spec, prices, rates, start, latest):
@@ -186,6 +214,7 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         broker=SimulatedBroker(spec["costs"]), state_db=db,
         is_swap=spec["is_swap"], default_funding_rate_8h=spec["costs"].funding_rate_8h_default,
     )
+    history_bars = _history_bars(spec)
     processed = 0
     halt_triggered = False
     missing = []
@@ -197,7 +226,7 @@ def _advance_paper(db, spec, prices, rates, start, latest):
             break
         opens = {s: float(prices[s].at[timestamp, "open"]) for s in spec["symbols"]}
         closes = {s: float(prices[s].at[timestamp, "close"]) for s in spec["symbols"]}
-        histories = {s: prices[s].loc[:timestamp].tail(300) for s in spec["symbols"]}
+        histories = {s: prices[s].loc[:timestamp].tail(history_bars) for s in spec["symbols"]}
         was_halted = engine.risk_manager.halted
         was_permanent = engine.risk_manager.permanent_halt
         snapshot = engine.step_bar(
@@ -212,6 +241,7 @@ def _advance_paper(db, spec, prices, rates, start, latest):
     return {
         "tier_id": spec["id"], "bars_processed": processed, "missing_symbols": missing,
         "blocked_at_utc": blocked_at, "halt_triggered": halt_triggered,
+        "waiting_for_first_complete_bar": latest < start,
         "new_fills": [
             {"symbol": fill.symbol, "side": fill.side.value, "qty": fill.qty, "fill_price": fill.fill_price}
             for fill in engine.ledger.fills
@@ -219,13 +249,46 @@ def _advance_paper(db, spec, prices, rates, start, latest):
     }
 
 
-def _paper_report(db, btc, latest, report_path, updates):
+def _paper_price_attribution(db, run_id, prices):
+    previous_positions, previous_closes = {}, {}
+    long_pnl = short_pnl = 0.0
+    for ts, positions in db.paper_position_history(run_id):
+        timestamp = pd.Timestamp(ts)
+        symbols = previous_positions.keys() | positions.keys()
+        if any(symbol not in prices or timestamp not in prices[symbol].index for symbol in symbols):
+            return None, None
+        opens = {symbol: float(prices[symbol].at[timestamp, "open"]) for symbol in symbols}
+        closes = {symbol: float(prices[symbol].at[timestamp, "close"]) for symbol in symbols}
+        long_bar, short_bar, _ = bar_price_pnl(previous_positions, positions, previous_closes, opens, closes)
+        long_pnl += long_bar
+        short_pnl += short_bar
+        previous_positions, previous_closes = positions, closes
+    return long_pnl, short_pnl
+
+
+def _paper_benchmarks(prices, top12_swap, first, last):
+    btc_returns = None
+    top12_returns = None
+    btc = prices.get("BTC/USDT", pd.DataFrame())
+    if first in btc.index and last in btc.index:
+        btc_returns = float(btc.at[last, "close"] / btc.at[first, "close"] - 1) * 100
+    if top12_swap and all(s in prices and not prices[s].empty for s in top12_swap):
+        grid = pd.date_range(first, last, freq=BAR)
+        closes = pd.DataFrame({s: prices[s]["close"].reindex(grid) for s in top12_swap})
+        if not closes.isna().any().any():
+            daily = equal_weight_daily_returns(closes, closes.iloc[0])
+            top12_returns = float((1.0 + daily).prod() - 1.0) * 100
+    return btc_returns, top12_returns
+
+
+def _paper_report(db, prices, latest, report_path, updates, plans):
     lines = [
         "# QuantCore 4H Forward Paper",
         "",
         f"Latest complete 4H close (UTC) {latest + BAR:%Y-%m-%d %H:%M}",
         "",
-        "BTC benchmark uses spot close prices over each account's recorded window.",
+        "BTC BH uses spot closes. Top-12 EW resets weights daily using swap closes. "
+        "Both benchmarks start at each account’s first recorded close.",
         "",
         *[f"Missing candle for {tier} at {update['blocked_at_utc']}: "
           f"{', '.join(update['missing_symbols'])}"
@@ -233,12 +296,18 @@ def _paper_report(db, btc, latest, report_path, updates):
     ]
     summaries = {}
     lines.append(f"Kill switch active {Path('KILL_SWITCH').exists()}")
-    for tier in PAPER_TIERS:
+    for tier, plan in plans.items():
         run_id = f"paper_{tier}"
         first_bar, last_bar = db.paper_bar_range(run_id)
         state = db.load_engine_state(run_id)
         rows = db.paper_report_rows(run_id)
         lines.extend(["", f"## {tier}", ""])
+        lines.append(f"- Registered first bar open (UTC) {plan.start.isoformat()}")
+        for key, value in plan.stop_criteria.items():
+            lines.append(f"- {key} = {value}")
+        if plan.stop_criteria:
+            config = plan.specs[tier]["risk"]
+            lines.append(f"- Engine trailing cooldown threshold {config.max_trailing_drawdown_pct:.0%}")
         if not last_bar or not rows["snapshot"]:
             lines.append("Waiting for the first complete registered bar.")
             continue
@@ -253,11 +322,13 @@ def _paper_report(db, btc, latest, report_path, updates):
         ]
         current_positions.sort(key=lambda position: abs(position["weight"]), reverse=True)
         start_ts, last_ts = pd.Timestamp(first_bar), pd.Timestamp(last_bar)
-        benchmark = (
-            (float(btc.at[last_ts, "close"]) / float(btc.at[start_ts, "close"]) - 1) * 100
-            if start_ts in btc.index and last_ts in btc.index else None
-        )
+        benchmark, top12 = _paper_benchmarks(prices, plan.top12_swap, start_ts, last_ts)
+        long_pnl, short_pnl = _paper_price_attribution(db, run_id, prices)
         summary = {
+            "benchmark_btc_bh_return_pct": benchmark,
+            "benchmark_top12_ew_return_pct": top12,
+            "long_price_pnl_usd": long_pnl,
+            "short_price_pnl_usd": short_pnl,
             "bar_ts_utc": last_bar,
             "last_processed_close_utc": (last_ts + BAR).isoformat(),
             "equity_usd": round(equity, 2), "cash_usd": round(cash, 2),
@@ -282,12 +353,15 @@ def _paper_report(db, btc, latest, report_path, updates):
         summaries[tier] = summary
         soft_peak = risk.get("risk_peak_equity") or equity
         soft_dd = max(0.0, 1 - equity / soft_peak) if soft_peak > 0 else 0.0
-        benchmark_text = f"{benchmark:+.2f}%" if benchmark is not None else "unavailable"
+        def formatted(value, suffix):
+            return f"{value:+,.2f}{suffix}" if value is not None else "unavailable"
         shortfall = rows["avg_shortfall_bps"]
         lines.extend([
             f"- Account close (UTC) {summary['last_processed_close_utc']}",
             f"- Equity {equity:,.2f} USD · Cash {cash:,.2f} USD · Gross {gross:.2%} · Net {net:.2%}",
-            f"- Net return {(equity / start_cash - 1) * 100:+.2f}% · BTC {benchmark_text}",
+            f"- Net return {(equity / start_cash - 1) * 100:+.2f}% · BTC BH {formatted(benchmark, '%')}"
+            f" · Top-12 EW {formatted(top12, '%')}",
+            f"- Long price PnL {formatted(long_pnl, ' USD')} · Short price PnL {formatted(short_pnl, ' USD')}",
             f"- Fees {ledger['total_fees_usd']:,.2f} USD · Funding cashflow {ledger['total_funding_usd']:+,.2f} USD",
             f"- Mean implementation shortfall {shortfall:.2f} bps" if shortfall is not None else "- No fills",
             f"- Soft drawdown {soft_dd:.2%} · Lifetime drawdown {drawdown:.2%} · "
@@ -320,52 +394,86 @@ def run_paper_update(
     universe_path: Path = Path("configs/universe.yaml"),
     db_path: Path = Path("data/quantcore_paper.db"),
     *,
-    registration_path: Path = Path("configs/paper_preregistration.yaml"),
+    registration_path: Path = DEFAULT_REGISTRATION_PATHS[0],
+    extra_registration_paths: tuple[Path, ...] = (),
     report_path: Path = Path("reports/forward_paper_report.md"),
     data_path: Path = Path("data"),
     now_utc: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
     """Advance registered paper accounts without creating an authenticated client."""
-    start, specs, fingerprint = _paper_plan(universe_path, registration_path)
-    tiers = PAPER_TIERS if tier_id == "all" else (tier_id,)
-    if any(tier not in specs for tier in tiers):
-        raise ValueError(f"Choose a registered tier or all: {', '.join(PAPER_TIERS)}")
+    registration_path = Path(registration_path)
+    paths = (
+        tuple(path for path in DEFAULT_REGISTRATION_PATHS if path.is_file())
+        if registration_path == DEFAULT_REGISTRATION_PATHS[0] else (registration_path,)
+    )
+    plans = {}
+    for path in dict.fromkeys((*paths, *extra_registration_paths)):
+        plan = _paper_plan(universe_path, path)
+        for tier in plan.specs:
+            if tier in plans:
+                raise ValueError(f"Paper tier declared in more than one preregistration: {tier}")
+            plans[tier] = plan
+    tiers = tuple(plans) if tier_id == "all" else (tier_id,)
+    if not tiers or any(tier not in plans for tier in tiers):
+        raise ValueError(f"Choose a registered tier or all: {', '.join(plans)}")
     now = pd.Timestamp.now(tz="UTC") if now_utc is None else pd.to_datetime(now_utc, utc=True)
     latest = now.floor("4h") - BAR
     db = StateDB(db_path)
     try:
         for tier in tiers:
-            db.verify_paper_registration(f"paper_{tier}", fingerprint)
+            db.verify_paper_registration(f"paper_{tier}", plans[tier].fingerprint)
 
         store = ParquetStore(data_path)
-        feed = BingXFeed(store=store)
-        required = {"BTC/USDT"} | {s for tier in tiers for s in specs[tier]["symbols"]}
-        repairs = {}
-        for tier in tiers:
-            _, watermark = db.paper_bar_range(f"paper_{tier}")
-            next_bar = pd.Timestamp(watermark) + BAR if watermark else start
-            for symbol in specs[tier]["symbols"]:
-                repairs[symbol] = min(repairs.get(symbol, next_bar), next_bar)
+        fetch_starts, repairs = {}, {}
+        required = set()
+        swap_trading_symbols = set()
+        for tier, plan in plans.items():
+            spec = plan.specs[tier]
+            first_bar, watermark = db.paper_bar_range(f"paper_{tier}")
+            ready = tier in tiers and latest >= plan.start
+            if not ready and not watermark:
+                continue
+            benchmarks = {"BTC/USDT", *plan.top12_swap}
+            required.update(benchmarks | set(spec["symbols"]))
+            if not ready:
+                continue
+            history_bars = _history_bars(spec)
+            if spec["is_swap"]:
+                swap_trading_symbols.update(spec["symbols"])
+            next_bar = pd.Timestamp(watermark) + BAR if watermark else plan.start
+            for symbol in benchmarks | set(spec["symbols"]):
+                start = plan.start - history_bars * BAR
+                fetch_starts[symbol] = min(fetch_starts.get(symbol, start), start)
+                if symbol in spec["symbols"]:
+                    repair = min(next_bar - (history_bars - 1) * BAR, latest)
+                else:
+                    repair = pd.Timestamp(first_bar) if first_bar else plan.start
+                repairs[symbol] = min(repairs.get(symbol, repair), repair)
+
         prices, rates = {}, {}
+        if fetch_starts:
+            feed = BingXFeed(store=store)
+            for symbol, start in sorted(fetch_starts.items()):
+                feed.sync_ohlcv(symbol, "4h", start_utc=start.isoformat(), repair_from_utc=repairs[symbol])
         for symbol in sorted(required):
-            if latest >= start:
-                feed.sync_ohlcv(
-                    symbol, "4h", start_utc=(start - 300 * BAR).isoformat(),
-                    repair_from_utc=repairs.get(symbol),
-                )
-                frame = store.load_ohlcv("bingx", symbol, "4h")
-                prices[symbol] = frame.set_index("timestamp").sort_index()
-            else:
-                prices[symbol] = pd.DataFrame()
-            if symbol.endswith(":USDT"):
+            if symbol in fetch_starts or store.ohlcv_path("bingx", symbol, "4h").is_file():
+                frame = store.load_ohlcv("bingx", symbol, "4h").set_index("timestamp").sort_index()
+                prices[symbol] = frame.loc[:latest]
+            if symbol in swap_trading_symbols:
                 history = store.load_funding("bingx", symbol)
                 if history is not None and not history.empty:
                     rates[symbol] = dict(zip(history["timestamp"], history["funding_rate"]))
-        updates = {tier: _advance_paper(db, specs[tier], prices, rates, start, latest) for tier in tiers}
-        for update in updates.values():
+        updates = {
+            tier: _advance_paper(db, plans[tier].specs[tier], prices, rates, plans[tier].start, latest)
+            for tier in tiers
+        }
+        for tier, update in updates.items():
+            update["registered_start_utc"] = plans[tier].start.isoformat()
+            if update["waiting_for_first_complete_bar"]:
+                update["latest_complete_close_utc"] = (latest + BAR).isoformat()
             if update["blocked_at_utc"]:
                 print(f"Paper missing {update['missing_symbols']} at {update['blocked_at_utc']}", file=sys.stderr)
-        snapshots = _paper_report(db, prices["BTC/USDT"], latest, report_path, updates)
+        snapshots = _paper_report(db, prices, latest, report_path, updates, plans)
         for tier in updates:
             updates[tier].update(snapshots.get(tier, {}))
         if tier_id != "all":

@@ -203,15 +203,16 @@ def test_send_routes_all_input_modes_to_the_fixed_marvin_thread(
     executable.touch()
     monkeypatch.setenv("QUANTCORE_CODEX_EXE", str(executable))
 
-    def simulate(command, *, input, encoding, cwd):
-        assert command[:3] == [str(executable), "exec", "resume"]
-        assert command[-2:] == ["01a22494-7a18-7321-bf73-b90c47faf85e", "-"]
-        assert command[command.index("--disable") + 1] == "shell_tool"
-        assert 'sandbox_mode="read-only"' in command
+    def simulate(command, *, capture_output, text, encoding, timeout, cwd, creationflags):
+        assert command[:4] == [str(executable), "queue", "--thread", "01a22494-7a18-7321-bf73-b90c47faf85e"]
+        assert command[4] == "--message"
+        assert command[5] == "[代理间通信；来源：Neon；目标：QuantCore/Marvin]\n" + message
+        assert capture_output is True
+        assert text is True
+        assert timeout == 30
         assert cwd == BRIDGE.parent
         assert encoding == "utf-8"
-        assert input == "[代理间通信；来源：Neon；目标：QuantCore/Marvin]\n" + message
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="queued\n", stderr="")
 
     monkeypatch.setattr(sender.subprocess, "run", simulate)
     assert sender.main() == 0

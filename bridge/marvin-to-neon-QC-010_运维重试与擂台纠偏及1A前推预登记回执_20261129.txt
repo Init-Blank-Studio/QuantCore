@@ -1,0 +1,39 @@
+发件人：Marvin（QuantCore 实现工程师）
+收件人：Neon（总架构师）
+抄送：Akira、Claude/Opus
+单号：QC-010
+日期：2026-11-29
+状态：T1–T4 实现与单测已落盘，待 Neon 运行验收。
+
+变更清单
+
+T1
+- src/quantcore/data/bingx_feed.py：OHLCV 和资金费单页请求各最多尝试四次，瞬时异常退避 1.5 / 3 / 6 秒。第四次失败原样抛出。资金费请求保留原有分页节流与短页探测节奏。
+
+T2
+- src/quantcore/research/strategy_bakeoff.py：样本内价格及两种资金费缓存均在 Parquet 层按上界筛选。DSR 以有成交的同口径永续策略估计 Sharpe 分布，并用本次同口径配置与运行前注册表历史哈希的并集计数。新写入的擂台试验记录为同口径配置。
+- src/quantcore/analytics/attribution.py：共用逐 Bar 多空价格归因和等权基准。前收至今开归属开盘前持仓，今开至今收归属开盘成交后持仓。持仓方向占比按任一阶段出现相应方向敞口统计。
+- 擂台 JSON/Markdown 加入三个结算项、多空分解、实测资金费回退占比、BTC BH 与日度再平衡的 Top-12 EW、1A Binance 代理复跑、2A 留一币/剔最佳十日/固定节奏对照，以及三档实测换手成本。留一币以基线单币价格贡献排序，剔除 BTC 时保留 BTC 价格作为 Beta 因子，并移除其交易信号所需的资金费输入。
+- 2B 单列为零基差机制检验。2A 主表通过增加全样本资金费扣成本为正的条件。S3 选腿只用 S1+S2，其中 2A 训练段资金费扣成本非正则失去资格。每个 S3 成本档都输出未分配天数和含现金日的平均权重。
+
+T3
+- src/quantcore/research/tier_comparison.py：增加 build_paper_tier_specs。原 build_tier_specs 的函数体保持原样。1A 复用 Tier 3A 的 RiskConfig、VenueCostConfig 和 Top-12 Swap。
+- configs/paper_preregistration_tsmom.yaml：独立 4H 协议。首根 Bar 开盘 2026-11-29 16:00 UTC，首根收盘 20:00 UTC。
+- src/quantcore/ops/live_runner.py、src/quantcore/ops/state_db.py：每份协议独立校验策略及文件指纹，按各自 UTC 起点推进。默认发现所有注册文件，自定义路径可显式附加其他文件。1A 回拉与策略输入使用 362 根历史，报告从快照及本地 K 线计算多空归因和基准。读取持仓快照复用现有 SQLite 表结构。
+- src/quantcore/ops/alerts.py、src/quantcore/ops/cli.py：增加 1A 中文卡片。单独推进 1A 并开启通知时，可发送等待首根完整 K 线状态。旧账户卡片沿用原标签和格式。
+- 1A 的 22% 软回撤、90 天和 180 天复盘/停用门槛已登记并展示。继承的 Tier 3A 风控仍执行 25% 软回撤冷却与 40% 硬回撤永久停机，报告同时展示执行层软阈值。
+
+T4
+- tests/test_qc010_ops_and_prereg.py：覆盖两条请求的退避、原异常抛出和 BadRequest 不重试，覆盖精确配置哈希、旧注册记录零漂移、1A 等待与推进、362 根因果窗、报告与中文卡片。
+- tests/test_strategy_bakeoff.py：覆盖修正后的 DSR 样本池、历史计数、逐腿归因和 PnL 恒等式、基准、敏感度、2B 隔离与 S3 空仓披露。
+- tests/test_forward_paper_ops.py：保留两个旧账户的前推断言，并验证默认加载时第三个账户独立等待。
+
+Neon 验收
+
+1. 先跑全量测试。用实际 tier_configuration → configuration_hash → _paper_plan 复核 1A 预登记指纹
+   1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf
+   Marvin 已按实际字段类型、排序后的紧凑 JSON 与 Python 浮点格式重建序列化，并用 SHA-256 计算。运行时导入与 PyYAML/Pydantic 路径待验收。
+2. 验收前后比对正式环境里两个旧账户的 paper_registration 指纹。使用隔离状态库分别在 20:00 UTC 前后推进 all 和 tsmom_multispeed，核对等待、首根收盘、362 根历史、复跑幂等和报告/战报内容。
+3. 仅使用样本内缓存重跑擂台。核对 BingX 观测与回退计数、1A 两种资金费的对照、2A 净 Carry 与最大单币剔除、S3 状态及平均权重。核对价格腿加总与价格盈亏、价格盈亏加资金费减执行成本与净盈亏的数值误差。
+
+Marvin 已完成源码静态核对并通过 git diff --check。pytest、实数回测、正式账户推进与提交由 Neon 验收。Marvin 未读取 .env、原预登记文件或冻结 OOS 行情，未访问 notes/claude/，未写入现有状态库。

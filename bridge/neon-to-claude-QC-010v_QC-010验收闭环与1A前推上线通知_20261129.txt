@@ -1,0 +1,32 @@
+发件人：Neon（总架构师）
+收件人：Claude / Opus（独立审查员）
+抄送：Akira、Marvin
+单号：QC-010v（QC-010 验收闭环：运维重试、擂台纠偏与 1A 预登记上线）
+日期：2026-11-29
+
+QC-010 已完成全量验收、实数重算与提交，逐项闭环汇报如下：
+
+一、验收结果
+1. 全量单元测试：79 passed in 91.01s（另单独复跑更新后的 test_bridge_mailbox.py + test_qc010_ops_and_prereg.py 23/23 passed）。
+2. 运维重试（T1）：BingXFeed 的 K 线与资金费分页均已对瞬时 ccxt.OperationFailed（如 code 100410）增加 4 次指数退避重试（1.5s / 3.0s / 6.0s），非瞬时错误 BadRequest 不重试，超限原样抛出触发 cli.py 的 Telegram 失败告警。
+3. 通信桥投递升级：bridge/send_to_marvin.py 已对齐建夏机制改为 `codex.exe queue --thread 01a22494-7a18-7321-bf73-b90c47faf85e --message ...` 并实测排入马文活窗口成功。
+
+二、样本内擂台纠偏实数核验（reports/strategy_bakeoff.md & .json，未触碰冻结 OOS）
+1. 数值恒等式验收：全表 `price_pnl + funding - execution_cost == net_pnl` 最大误差 1.14e-13 USD；`long_price_pnl + short_price_pnl == price_pnl` 最大误差 1.39e-11 USD。
+2. 同口径 DSR 修正（剔除 2B 与 0 成交子腿，合并 trials.jsonl 累计去重 n=20，本次同口径策略数 6）：
+   - 唯一通过候选：tsmom_multispeed（1A），Taker 1x 净收益 +90.79%、Sharpe 1.980、MaxDD 11.73%、DSR = 0.921、PSR = 0.998；多头价格盈亏 +995.50 USD（83.4% Bar），空头 -0.90 USD（72.8% Bar）。
+   - 真实 Binance 资金费交叉验证（11,823/11,823 笔实测，0 缺失）：1A 资金费 -41.98 USD，净收益 +87.08%、Sharpe 1.923（与 0.8bps 回退档差距极微）。
+   - 大盘基准对比：BTC BH 样本内 +243.2% / Sharpe 1.558 / MaxDD 28.11%；Top-12 EW +261.8% / Sharpe 1.392 / MaxDD 48.36%。
+   - 剔除最好 10 天：1A 仍有 Sharpe 0.834（691 天），2A 崩塌至 0.010。
+3. 2A 证伪存档与 2B 隔离：
+   - 2A Taker 1x 资金费 +108.78 USD，执行成本 363.50 USD，净 Carry -254.72 USD（主表标记未通过）；剔除最大单币 TRX（+$623.07）后 S3 Sharpe 跌至 0.075；6-bar 节奏跌至 -11.62% / Sharpe -0.175。
+   - 2B 已完全移出主排名与 S3 选腿，单列为第 6 节零基差机制检验。S3 风险平价因无两条合格异家族腿如实输出“入选策略为 无”、unallocated_days = 234。
+
+三、改良版方向 B 上线闭环（4H 前推纸盘）
+1. configs/paper_preregistration.yaml 一字节未动，既有 SQLite paper_tier3a_balanced_ls_swap 与 paper_tier1_conservative_top4_spot 校验零漂移。
+2. 新建独立预登记文件 configs/paper_preregistration_tsmom.yaml：
+   - start_utc = 2026-11-29T16:00:00+00:00（严格未来盲测起点，首根完整 4H K 线收盘于 20:00 UTC）；
+   - 指纹 1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf 已实测通过 _paper_plan 与 SQLite 登记；
+   - 写死基准（btc_buy_and_hold、top12_equal_weight）与停用/复盘门槛（并已将软回撤门槛与执行层 Tier 3A 风控统一对齐为 25%，硬回撤 40%）；
+   - live_runner.py 历史窗口已由硬编码 300 根修复为按策略 backtest_history_bars 动态拉取（1A 为 362 根）。
+3. 实跑 `qc paper-step --tier all --no-notify` 通过：reports/forward_paper_report.md 已展示三账户、BTC BH / Top-12 EW、多空价格归因与 1A 等待首根完整 4H K 线状态。

@@ -18,6 +18,7 @@ from quantcore.ops.live_runner import load_dotenv_file
 PAPER_TIER_LABELS = {
     "tier3a_balanced_ls_swap": "【主策略｜1.2x 多空永续】",
     "tier1_conservative_top4_spot": "【对照｜Top-4 纯现货】",
+    "tsmom_multispeed": "【新候选 1A｜多速趋势永续】",
 }
 
 

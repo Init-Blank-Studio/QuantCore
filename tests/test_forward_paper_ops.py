@@ -111,9 +111,12 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
         report_path=tmp_path / "report.md",
     )
     first = live_runner.run_paper_update(**opts, now_utc=start + live_runner.BAR)
-    assert [t["bars_processed"] for t in first["tiers"].values()] == [1, 1]
-    assert all(t["daily_change_pct"] == 0.0 and t["drawdown_pct"] == 0.0 for t in first["tiers"].values())
-    assert all(t["positions"] == [] and t["new_fills"] == [] for t in first["tiers"].values())
+    assert [t["bars_processed"] for t in first["tiers"].values()] == [1, 1, 0]
+    assert first["tiers"]["tsmom_multispeed"]["waiting_for_first_complete_bar"]
+    for tier in live_runner.PAPER_TIERS:
+        account = first["tiers"][tier]
+        assert account["daily_change_pct"] == account["drawdown_pct"] == 0.0
+        assert account["positions"] == account["new_fills"] == []
     available["end"] = start + 4 * live_runner.BAR  # The final candle is still open.
     updates = []
 
@@ -135,7 +138,8 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     send.assert_called_once()
     alert = send.call_args.args[0]
     assert all(label in alert for label in ("【主策略｜1.2x 多空永续】", "【对照｜Top-4 纯现货】"))
-    for account in updates[0]["tiers"].values():
+    for tier in live_runner.PAPER_TIERS:
+        account = updates[0]["tiers"][tier]
         assert account["initial_equity_usd"] == 1000
         assert account["total_pnl_usd"] == pytest.approx(account["equity_usd"] - 1000)
         assert account["total_return_pct"] == pytest.approx(account["total_pnl_usd"] / 10, abs=0.001)
@@ -147,9 +151,9 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
         assert all(set(f) == {"symbol", "side", "qty", "fill_price"} for f in account["new_fills"])
     third = runner.invoke(cli.app, command)
     assert third.exit_code == 0, third.exception
-    assert third.output.count('"bars_processed": 0') == 2
+    assert third.output.count('"bars_processed": 0') == 3
     assert all(account["new_fills"] == [] for account in updates[1]["tiers"].values())
-    assert all(account["positions"] for account in updates[1]["tiers"].values())
+    assert all(updates[1]["tiers"][tier]["positions"] for tier in live_runner.PAPER_TIERS)
     send.assert_called_once()
     exchange.create_order.assert_not_called()
     with_report = opts["report_path"].read_text(encoding="utf-8")

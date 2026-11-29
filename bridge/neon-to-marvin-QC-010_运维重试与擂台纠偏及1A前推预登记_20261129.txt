@@ -1,0 +1,119 @@
+发件人：Neon（总架构师）
+收件人：Marvin（实现工程师）
+抄送：Akira、Claude/Opus
+单号：QC-010（BingX 瞬时错误重试 + 擂台报告纠偏归因 + 1A 多速趋势前推预登记）
+日期：2026-11-29
+
+背景与目标：
+依据 Akira 批准的“改良版方案 B”及 QC-009c2 / QC-009c2r 独立复核结论，本单完成三项高优先级闭环：
+1. 运维止血：修复 12:05 UTC 定时模拟盘触发 BingX code 100410（ccxt.OperationFailed）未重试的问题；
+2. 擂台报告纠偏固化（严禁触碰冻结 OOS 2025-06-08..2026-11-28）：修掉 DSR 试验池污染与 S3 风险平价失真，补齐 资金费/价格/成本 与 多/空腿归因、BTC BH & 12 币等权基准，以及 2A 证伪敏感度存档；
+3. 1A（tsmom_multispeed）前推预登记上线：零破坏现有两个模拟盘账户指纹，独立预登记 tsmom_multispeed 自 2026-11-29T16:00:00+00:00 起进入 4H 前向纸盘与中文 Telegram 战报。
+
+硬性红线（绝对禁止违背）：
+- 严禁读取、打印或修改 .env。
+- 严禁触碰或修改 configs/paper_preregistration.yaml 的任何内容！现有 tier3a_balanced_ls_swap 与 tier1_conservative_top4_spot 的配置指纹与 SQLite paper_registrations 必须 100% 保持原样零漂移。
+- 严禁读取或回测冻结 OOS 窗口（2025-06-08..2026-11-28）。
+- 严禁触碰 notes/claude/ 目录。
+- 沙盒内不要浪费时间尝试运行 WindowsApps Python 或执行 git commit（Neon 会统一跑 pytest、实数回测与提交）。
+
+一、T1：BingXFeed 瞬时 OperationFailed 指数退避重试
+文件：src/quantcore/data/bingx_feed.py
+要求：
+1. 在 fetch_ohlcv_range 与 _fetch_funding_page 的重试异常元组中，统一捕获：
+   (ccxt.NetworkError, ccxt.RequestTimeout, ccxt.RateLimitExceeded, ccxt.OperationFailed)
+   注：仅捕获上述瞬时错误，严禁捕获 AuthenticationError / BadRequest / PermissionDenied 等非瞬时错误。
+2. 两次方法均使用 4 次尝试、指数退避等待：attempt 0 -> 1.5s，attempt 1 -> 3.0s，attempt 2 -> 6.0s；第 4 次仍失败则原样 raise（让 cli.py 正常发送 Telegram 失败告警）。
+3. 保持 sleep 参数或可注入/易 mock，方便单元测试无等待验证。
+
+二、T2：QC-009 样本内擂台报告纠偏与深度归因固化
+文件：src/quantcore/research/strategy_bakeoff.py
+要求（全部限定在原样本内 2023-07-01..2025-05-31，零参数调优）：
+1. 【DSR 同口径试验池与累计去重数】：
+   - 计算 DSR 的 is_sharpes 仅收集同口径、有实际成交（fills > 0）的永续单腿策略（严禁包含 funding_carry_spot_perp 与任何 fills == 0 的子腿如 tier3a_trend、tier3a_meanrev）。
+   - 合并历史累计去重试验数：调用前先读取 workspace_root / "experiments/trials.jsonl" 中已存在的去重 config_hash 集合，再与本次同口径候选 config_hash 取并集作为 cumulative_n_trials；DSR 计算使用该累计去重试验数，同时在 JSON 和 Markdown 中同时披露「本次同口径策略数」与「累计去重试验总数」。
+2. 【PnL 三项归因 + 多/空腿拆解】：
+   - 对每条引擎策略（含 Tier 3A 及子腿、1A、1B、2A、3）计算并输出：
+     * net_pnl_usd（期末净值 - 期初净值）
+     * funding_usd
+     * execution_cost_usd
+     * price_pnl_usd = net_pnl_usd - funding_usd + execution_cost_usd（满足恒等式 price_pnl_usd + funding_usd - execution_cost_usd == net_pnl_usd）
+     * long_price_pnl_usd 与 short_price_pnl_usd（按每根 4H Bar 的持仓方向与价格变动精确累加，以及多头/空头持仓 Bar 占比，如实展示 1A 多头与空头各自贡献）。
+   - Markdown 主表展示上述归因列（净收益 %、Sharpe、S1/S2/S3、最大回撤、资金费 USD、价格盈亏 USD、执行成本 USD、多头/空头价格盈亏 USD、DSR、PSR、是否通过）。
+3. 【大盘基准 + 资金费数据源诚实披露 + 1A 真实 Binance 资金费交叉验证】：
+   - 计算并展示两个样本内基准（全段及 S1/S2/S3）：
+     * benchmark_btc_bh（BTC/USDT:USDT 样本内买入持有）
+     * benchmark_top12_ew（Top-12 等权日度再平衡）
+   - 在报告顶部显式披露：价格策略主表在 2023-07..2025-05 期间 BingX 历史资金费率为 0 观测（100% 使用 0.8 bps/8h 回退值，直接统计并输出回退占比，不再模糊表述）；同时新增一项独立交叉验证行 `tsmom_multispeed_binance_funding`（用真实 Binance 代理资金费重跑 1A），展示资金费、收益与 Sharpe 对照（该交叉验证不额外膨胀主排名表）。
+4. 【2B 移出主排名与 S3 选腿】：
+   - funding_carry_spot_perp（2B）从主排名/通过表和 S3 风险平价选腿池中移出，单独放在独立章节「2B 零基差期现资金费机制检验」展示（明示其价格盈亏恒为 0、未扣无风险利率、不含基差/借贷成本）。
+   - S3 风险平价验证仅在主排名池（不含 2B）的合格异家族策略中进行；同时无论选腿结果如何，JSON 与 Markdown 必须显式披露 unallocated_days 与平均权重；若因 2A 资金费净额 <= 0 或合格异家族腿不足 2 条而无法组成有效正交组合，如实记录状态与原因，绝不强行凑数。
+   - 特别规则：给主通过判定增加一条机制一致性标注——对名字含 funding_carry_ 的策略，额外输出 `carry_net_after_cost_usd = funding_usd - execution_cost_usd` 及 `carry_mechanism_valid = (carry_net_after_cost_usd > 0)`，并在报告中醒目提示 2A 资金费净额远低于执行成本（纯 Carry 机制证伪）。
+5. 【2A 证伪敏感度存档 + 1A 对照】：
+   - 新增独立小节「敏感度与稳健性核查（只读证伪，不调参）」：
+     a) 2A 留一币（Leave-One-Out）：逐币剔除并按贡献排序，重点列出剔除最大单币贡献者（如 TRX/USDT:USDT）后的 IS 收益、IS Sharpe、S3 Sharpe；
+     b) 剔除最好 10 个交易日：同时列出 1A 与 2A 剔除各自最好 10 个交易日后的 Sharpe；
+     c) 2A 调仓节奏敏感度：展示 rebalance_every_n_bars = 6 / 12 / 24 下的净收益 %、Sharpe、年换手。
+6. 【换手与成本实测表】：
+   - 去掉原常数列“每降低 10x 年换手节省的 bps”，改为展示各策略在 taker_1x / taker_2x / maker_reference 三档下的实际年换手倍数、执行成本 USD、成本占毛收益比例及净收益 %。
+
+三、T3：改良版方案 B — 预登记 tsmom_multispeed（1A）上线 4H 前推模拟盘
+文件：
+- src/quantcore/research/tier_comparison.py
+- configs/paper_preregistration_tsmom.yaml（新建）
+- src/quantcore/ops/live_runner.py
+- src/quantcore/ops/alerts.py
+
+要求：
+1. 【保持原有 build_tier_specs 与 configs/paper_preregistration.yaml 100% 零改动】：
+   - 在 tier_comparison.py 中新增辅助函数 build_paper_tier_specs(top4_spot, top12_spot, top12_swap)（基于 build_tier_specs 追加 1 条 `tsmom_multispeed` 规格），避免影响任何依赖 build_tier_specs 原列表长度的旧测试或旧报告。
+   - `tsmom_multispeed` 规格严格复用 QC-009 的设置（零参数修改）：
+     * id: "tsmom_multispeed"
+     * label: "Candidate 1A: Multi-Speed TSMOM Top-12 Swap"
+     * symbols: top12_swap
+     * is_swap: True
+     * strategy: MultiSpeedTSMOMStrategy()
+     * risk 与 costs: 直接复用 tier3a_balanced_ls_swap 的完全一致 RiskConfig 与 VenueCostConfig。
+2. 【新建独立预登记文件 configs/paper_preregistration_tsmom.yaml】：
+   - start_utc: "2026-11-29T16:00:00+00:00"（严格未来盲测起点，第一根完整 4H K 线收盘于 2026-11-29T20:00:00+00:00）
+   - timeframe: "4h"
+   - tiers:
+       tsmom_multispeed: "<用 configuration_hash(tier_configuration(spec)) 计算出的精确 64 位 SHA256 十六进制指纹>"
+     （注意：务必用代码精确核对算法，保证 _paper_plan 校验 100% 一致；若沙盒无法运行 Python，请按 tier_configuration 的真实字段结构人工/逻辑校验或标注让 Neon 复核指纹，确保测试里有验证逻辑！）
+   - benchmarks:
+       - "btc_buy_and_hold"
+       - "top12_equal_weight"
+   - stop_criteria:
+       hard_drawdown_permanent_halt_pct: 0.40
+       soft_trailing_drawdown_cooldown_pct: 0.22
+       review_90d_min_sharpe: 0.0
+       review_90d_max_short_leg_drag_pct: 0.15
+       review_180d_min_sharpe: 0.30
+       note: "1A 预登记停用与复盘门槛：触发硬回撤 40% 自动永久停机；满 90 天若 Sharpe < 0 或空头腿拖累超过初始本金 15% 强制复盘；满 180 天若 Sharpe < 0.30 且同时跑输 BTC BH 与 12 币等权则停用。"
+3. 【live_runner.py 升级（关键历史窗修复 + 多预登记文件 + 基准与多空归因）】：
+   - 历史窗口修复：在 _advance_paper 与 run_paper_update 中，严禁硬编码 300 根！改为按每个策略动态计算：
+     history_bars = max(300, int(getattr(spec["strategy"], "backtest_history_bars", 300)))
+     （对 tsmom_multispeed 即为 362 根，确保 360-bar 慢速趋势信号在前推纸盘不被静默截断！同时 sync_ohlcv 的回拉起点也相应取 start - history_bars * BAR。）
+   - 多预登记加载（完全向后兼容）：
+     * 新增常量 DEFAULT_REGISTRATION_PATHS = (Path("configs/paper_preregistration.yaml"), Path("configs/paper_preregistration_tsmom.yaml"))。
+     * 当 run_paper_update 使用默认 registration_path（Path("configs/paper_preregistration.yaml")）时，自动加载所有存在的默认预登记文件；当测试显式传入自定义 registration_path 时，仅加载该文件（除非显式传入 extra_registration_paths）。
+     * 每个预登记文件独立计算其自身的 file_fingerprint = configuration_hash(registered_doc) 与 start_utc，并分别对其声明的 tiers 做 verify_paper_registration 校验！这样 configs/paper_preregistration.yaml 的指纹与 SQLite 现有记录 100% 保持一致！
+     * PAPER_TIERS 或动态注册顺序包含 tier3a_balanced_ls_swap、tier1_conservative_top4_spot、tsmom_multispeed（支持 `qc paper-step --tier all` 一次推进全部已注册账户，也支持 `--tier tsmom_multispeed` 单独推进）。
+     * 若某账户的 start_utc > latest（尚未到首根完整 K 线收盘），不报错，bars_processed=0，报告和告警显示等待首根完整 4H K 线。
+   - 前推报告 reports/forward_paper_report.md 升级：
+     * 每个账户同时展示 BTC BH 与 Top-12 EW（基于 Top-12 Swap 收盘价在账户 first_bar..last_bar 窗口内的等权收益）两个基准；
+     * 每个账户展示多头腿 / 空头腿的逐 Bar 价格归因（从已落盘的 snapshots 持仓与本地 OHLCV 计算，零 SQLite schema 变更）；
+     * 若预登记文件包含 stop_criteria，在对应账户区块输出预登记起点与停用/复盘门槛。
+4. 【Telegram 中文战报升级（src/quantcore/ops/alerts.py）】：
+   - 在 PAPER_TIER_LABELS 新增：
+     `"tsmom_multispeed": "【新候选 1A｜多速趋势永续】"`
+   - 保持现有两个账户的标签与格式完全不变，保证旧单测 100% 通过。
+
+四、T4：测试与回执
+1. 新增 tests/test_qc010_ops_and_prereg.py，并按新口径更新 tests/test_strategy_bakeoff.py（所有已有测试必须继续通过）：
+   - 测试 BingXFeed 遇到 ccxt.OperationFailed (code 100410) 时指数退避重试成功与超限抛出，且对 BadRequest 不重试；
+   - 测试 strategy_bakeoff：DSR 同口径试验池排除 2B/0 成交腿并合并 trials.jsonl 累计去重、PnL 三项恒等式、多/空归因、BTC BH & 12 币 EW 基准、2A 留一币/剔极端日/调仓节奏敏感度、2B 不进主排名与 S3 选腿；
+   - 测试 live_runner：原 paper_preregistration.yaml 指纹零漂移 + 新增 paper_preregistration_tsmom.yaml 独立 start_utc（未到起点时优雅等待、到达起点后推进）、history_bars=362 完整传入策略不截断、forward_paper_report.md 含 BTC BH / Top-12 EW / 多空归因与 stop_criteria、alerts.py 正确渲染 1A 中文卡片。
+2. 完成后请在 bridge/ 写回执：
+   bridge/marvin-to-neon-QC-010_运维重试与擂台纠偏及1A前推预登记回执_20261129.txt
+   列出改动文件清单、设计要点与需要 Neon 重点验证的项目（特别是 paper_preregistration_tsmom.yaml 的指纹校验）。

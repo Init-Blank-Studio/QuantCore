@@ -31,6 +31,7 @@ from quantcore.strategies.base import BaseStrategy
 from quantcore.strategies.cross_momentum import CrossSectionalMomentumStrategy
 from quantcore.strategies.mean_reversion import PortfolioAllocator, RegimeMeanReversionStrategy
 from quantcore.strategies.trend_vol_target import TrendVolTargetStrategy
+from quantcore.strategies.tsmom_multispeed import MultiSpeedTSMOMStrategy
 
 
 class BuyAndHoldStrategy(BaseStrategy):
@@ -309,6 +310,22 @@ def build_tier_specs(top4_spot: list[str], top12_spot: list[str], top12_swap: li
             ),
         },
     ]
+
+
+def build_paper_tier_specs(
+    top4_spot: list[str], top12_spot: list[str], top12_swap: list[str],
+) -> list[dict[str, Any]]:
+    specs = build_tier_specs(top4_spot, top12_spot, top12_swap)
+    baseline = next(spec for spec in specs if spec["id"] == "tier3a_balanced_ls_swap")
+    return [*specs, {
+        "id": "tsmom_multispeed",
+        "label": "Candidate 1A: Multi-Speed TSMOM Top-12 Swap",
+        "symbols": top12_swap,
+        "is_swap": True,
+        "strategy": MultiSpeedTSMOMStrategy(),
+        "risk": baseline["risk"],
+        "costs": baseline["costs"],
+    }]
 
 
 def generate_html_tearsheet(

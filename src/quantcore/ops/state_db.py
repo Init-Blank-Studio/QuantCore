@@ -324,6 +324,14 @@ class StateDB:
             "fills": fills, "total_fills": count, "avg_shortfall_bps": avg_shortfall,
         }
 
+    def paper_position_history(self, run_id: str) -> list[tuple[str, dict[str, float]]]:
+        rows = self.conn.execute(
+            """SELECT timestamp, positions_json FROM snapshots
+               WHERE run_id = ? ORDER BY timestamp, id""",
+            (run_id,),
+        )
+        return [(timestamp, json.loads(positions)) for timestamp, positions in rows]
+
     def verify_paper_registration(self, run_id: str, fingerprint: str) -> None:
         with self.conn:
             self.conn.execute(

@@ -15,6 +15,8 @@ from quantcore.data.store import TIMEFRAME_SECONDS, ParquetStore, ValidationRepo
 
 
 logger = logging.getLogger(__name__)
+RETRYABLE_ERRORS = (ccxt.NetworkError, ccxt.RequestTimeout, ccxt.RateLimitExceeded, ccxt.OperationFailed)
+MAX_ATTEMPTS = 4
 
 
 class BingXFeed:
@@ -58,7 +60,7 @@ class BingXFeed:
 
         while cursor <= last_closed_open_ms:
             batch = None
-            for attempt in range(3):
+            for attempt in range(MAX_ATTEMPTS):
                 try:
                     batch = self.exchange.fetch_ohlcv(
                         symbol,
@@ -67,10 +69,10 @@ class BingXFeed:
                         limit=limit_per_call,
                     )
                     break
-                except (ccxt.NetworkError, ccxt.RequestTimeout, ccxt.RateLimitExceeded):
-                    if attempt == 2:
+                except RETRYABLE_ERRORS:
+                    if attempt == MAX_ATTEMPTS - 1:
                         raise
-                    time.sleep(1.5 * (attempt + 1))
+                    time.sleep(1.5 * 2 ** attempt)
 
             if not batch:
                 # Advance window if early history before coin listing returned empty
@@ -147,7 +149,7 @@ class BingXFeed:
         self, symbol: str, limit: int, end: int | None, *, probe_backoff_seconds: float = 0.0,
     ) -> list[dict]:
         params = {} if end is None else {"endTime": end}
-        for attempt in range(4):
+        for attempt in range(MAX_ATTEMPTS):
             delay = 1.05 - (time.monotonic() - self._last_funding_request)
             if delay > 0:
                 time.sleep(delay)
@@ -156,10 +158,10 @@ class BingXFeed:
             self._last_funding_request = time.monotonic()
             try:
                 return self.exchange.fetch_funding_rate_history(symbol, limit=limit, params=params)
-            except ccxt.NetworkError:
-                if attempt == 3:
+            except RETRYABLE_ERRORS:
+                if attempt == MAX_ATTEMPTS - 1:
                     raise
-                time.sleep(2 ** attempt)
+                time.sleep(1.5 * 2 ** attempt)
         raise AssertionError("unreachable")
 
     def _repair_funding_grid(

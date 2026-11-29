@@ -57,15 +57,18 @@ def main() -> int:
         parser.error(str(exc))
 
     prompt = f"[代理间通信；来源：{args.sender.capitalize()}；目标：QuantCore/Marvin]\n{message}"
-    # Stdin keeps the message out of the child process command line.
     result = subprocess.run(
         [
-            str(executable), "exec", "resume", "--disable", "shell_tool",
-            "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"',
-            THREAD_ID, "-",
+            str(executable), "queue", "--thread", THREAD_ID, "--message", prompt,
         ],
-        input=prompt, encoding="utf-8", cwd=BRIDGE_DIR.parent,
+        capture_output=True, text=True, encoding="utf-8", timeout=30,
+        cwd=BRIDGE_DIR.parent,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    if result.stdout:
+        print(result.stdout.rstrip())
+    if result.stderr:
+        print(result.stderr.rstrip(), file=sys.stderr)
     return result.returncode
 
 

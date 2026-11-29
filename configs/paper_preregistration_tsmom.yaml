@@ -1,0 +1,14 @@
+start_utc: "2026-11-29T16:00:00+00:00"
+timeframe: "4h"
+tiers:
+  tsmom_multispeed: "1b6dbfd20cb0c9683816724ad8e4a516afb0a763d53dd31f3355c6cb4b5a0bdf"
+benchmarks:
+  - "btc_buy_and_hold"
+  - "top12_equal_weight"
+stop_criteria:
+  hard_drawdown_permanent_halt_pct: 0.40
+  soft_trailing_drawdown_cooldown_pct: 0.25
+  review_90d_min_sharpe: 0.0
+  review_90d_max_short_leg_drag_pct: 0.15
+  review_180d_min_sharpe: 0.30
+  note: "1A 预登记停用与复盘门槛：触发硬回撤 40% 自动永久停机；满 90 天若 Sharpe < 0 或空头腿拖累超过初始本金 15% 强制复盘；满 180 天若 Sharpe < 0.30 且同时跑输 BTC BH 与 12 币等权则停用。"
