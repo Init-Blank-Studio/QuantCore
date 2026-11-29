@@ -15,6 +15,7 @@ from quantcore.ops.state_db import StateDB
 from quantcore.research.polymarket_study import run_polymarket_falsification
 from quantcore.research.strategy_bakeoff import run_strategy_bakeoff
 from quantcore.research.tier_comparison import run_tier_comparison
+from quantcore.research.validate_1a import run_validate_1a
 
 app = typer.Typer(help="QuantCore: Unified Backtest, Paper & BingX Live Quant System")
 console = Console()
@@ -61,6 +62,13 @@ def cmd_strategy_bakeoff(
     console.print("[bold green]QC-009 reports written[/bold green]")
     console.print(str(workspace_root / "reports/strategy_bakeoff.md"))
     console.print(str(workspace_root / "reports/strategy_bakeoff.json"))
+
+
+@app.command("validate-1a")
+def cmd_validate_1a(download_secondary: bool = False) -> None:
+    """Run QC-011 once using local caches unless secondary downloads are requested."""
+    report = run_validate_1a(download_secondary=download_secondary)
+    console.print_json(data=report["scorecard"])
 
 
 @app.command("auth-check")
