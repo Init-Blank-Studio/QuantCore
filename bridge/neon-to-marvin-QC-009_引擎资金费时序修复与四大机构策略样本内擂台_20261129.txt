@@ -1,0 +1,54 @@
+主题：QC-009｜修复引擎资金费结算时序 + 四大机构加密永续策略家族样本内横向擂台赛
+发件：Neon（霓虹，QuantCore 总架构）
+收件：Marvin（马文，Codex 实现）
+时间：2026-11-29 12:47 Europe/Berlin
+状态：经 Neon 与 Claude（QC-009p / QC-009r / QC-009rr）联合定稿，正式下达实现。
+执行提示：本次通过 `codex exec -s workspace-write` 运行，已知该沙盒无法拉起 WindowsApps Python、无外网权限且 `.git` 只读；请专注完成全部代码、单测与回信 `marvin-to-neon-QC-009_引擎修复与四大策略擂台实现回执_20261129.txt` 后干净结束，由 Neon 接手跑全量 pytest、拉取 Binance 2023–2025 公开资金费率代理并运行完整擂台报告与提交。
+类型：request
+
+一、任务清单（T1–T4）
+- T1（最高优先级：修复 `PortfolioEngine.step_bar` 资金费结算与成交时序偏差）：
+  1) 修改 `src/quantcore/engine/runner.py` 中的 `step_bar()` 执行顺序：
+     - **先**在 8h UTC 边界（`00:00 / 08:00 / 16:00`）对**开盘前已持有的仓位**按 **`open_prices`** 结算当期资金费（`self.ledger.apply_funding(open_prices, rates)`）；
+     - **再**执行本根 bar `t` 开盘的 `pending_targets` 调仓与风控成交；
+     - **最后**按 `close_prices` 逐日/逐根估值并计算下一根目标权重。
+     （确保在 00:00/08:00/16:00 开盘瞬间新建的仓位不会白领/白付该时刻的资金费。）
+  2) 在 `configs/research_freeze.yaml` 中追加一条透明记录：说明 `QC-009` 修正了资金费结算先于开盘成交且按开盘价计价的引擎时序（不修改 `configs/paper_preregistration.yaml` 中已有指纹）。
+  3) 在 `tests/test_ledger_accounting.py` 或新单测中补断言：在 `08:00 UTC` 开盘新建的仓位在 `08:00 UTC` 资金费现金流严格为 `0.0`，仅在持有跨越 `16:00 UTC` 时按 `16:00` 开盘价结算。
+
+- T2（样本内 Binance 公开资金费率研究代理加载器）：
+  1) 新增 `src/quantcore/data/binance_funding_proxy.py`：
+     - 使用 `ccxt.binance({"enableRateLimit": True, "options": {"defaultType": "future"}})`（纯公开无密钥）拉取指定币池在 `start_utc="2023-06-01"` 至 `end_utc="2025-05-31T23:59:59+00:00"` 的 8h 资金费率；
+     - 独立存入 `data/funding/binance_proxy/<sanitized_symbol>_funding.parquet`（严禁混入 `data/funding/bingx/`）；
+     - 加载器层内置硬断言：丢弃/拒绝任何 `timestamp > 2025-05-31T23:59:59+00:00` 的记录。
+
+- T3（四大机构策略家族原型 + 样本内横向擂台模块）：
+  1) 在 `src/quantcore/strategies/` 下新增以下 4 个零调参、严格因果的教科书策略原型（全部遵循 `BaseStrategy` 或统一接口，禁止网格搜参）：
+     - `Family 1A`（`tsmom_multispeed`）：多速度时间序列动量 + 波动率目标（lookbacks=(12, 36, 72, 168, 360) 4H bars，多空对称，日频调仓 + 6% 死区，直接复用/封装 `TrendVolTargetStrategy`）；
+     - `Family 1B`（`slow_mom_fast_rev`）：慢动量定方向 + 快反转择时变体（Oxford-Man 思路：慢趋势 `72/168/360` bar 定大方向，快 `24` bar z-score 过滤追高并在顺势回调时加仓、极端顺势过热时减半仓，目标是比 1A 更低换手或更高夏普）；
+     - `Family 2A`（`funding_carry_xsec`）：跨币种永续资金费率 Carry（严格只读取 `timestamp < bar_ts` 的过去 24h 已结算平均资金费率；每 48h 调仓，做空年化资金费率最高且 > 5% 的前 3 个币，做多费率最低的前 3 个币，等风险/逆波动率配权，Beta 近似中性；绝不能使用当根 `bar_ts` 刚结算或未来费率）；
+     - `Family 2B`（`funding_carry_spot_perp`）：现货-永续 Delta 中性期现吃息模拟模型（在独立精确核算器中模拟：资金 50% 现货多 + 50% 永续空，选过去 24h 已结算年化费率 > 12% 的前 3 个币入场，跌破 3% 离场；严格计入现货 `10bps+5bps` + 永续 `5bps+2.5bps` 双边开平仓成本及 2x 压测，方向性价格敞口为 0，仅赚真实已结算资金费率减去换仓费）；
+     - `Family 3`（`residual_momentum_btc`）：BTC-Beta 中性残差动量（Blitz–Huij–Martens 思路：每根 bar `t` 用严格 `<= t-1` 的滚动 180 根 4H 收益窗对每个非 BTC 币种与 BTC 做 OLS 回归得到 `beta_{i,t}`，计算残差收益 `r_i - beta * r_BTC` 的 36/120 bar 风险调整残差动量，做多最强 3 个、做空最弱 3 个，逆波动率配权，日频调仓 + 6% 死区）。
+  2) 新建 `src/quantcore/research/strategy_bakeoff.py`（并提供 CLI 入口 `qc strategy-bakeoff`）：
+     - **数据层硬隔离守卫**：`load_in_sample_panel()` 强制截断并断言所有 OHLCV 与 funding 时间戳严格 `<= 2025-05-31T23:59:59+00:00`（`2023-01-01..2023-06-30` 仅作指标预热，断言 `2023-07-01` 之前 0 成交）；
+     - **基线拆解**：在 `2023-07-01..2025-05-31` 样本内跑完整 `Tier 3A` 及其 3 条单腿（`Trend` / `CrossMom` / `MeanRev`）的独立归因；
+     - **三段子样本切分**：`S1: 2023-07-01..2024-02-19`、`S2: 2024-02-20..2024-10-09`、`S3: 2024-10-10..2025-05-31`；
+     - **三档成本**：Taker 1x（主评）、Taker 2x（必过压测）、Maker 参考档（2bps + 0bps，明确标注“仅作限价执行层升级参考，不参与淘汰，未建模成交率”）；
+     - **Split-IS 正交组合检验**：仅基于 `S1 + S2` 挑选相关性最低且达标的前 2–3 个家族，按严格因果（`<= t-1` 60 日滚动逆波动率）做 Risk-Parity 合成，并在独立子段 **`S3`** 上验证正交组合是否跑赢单一家族；
+     - **换手 × 成本敏感度表**：为每个家族估算“每降低 10x 年换手可节省的年化 bps”；
+     - 所有独立原型策略与正交组合均带 `config_hash` 登记入 `experiments/trials.jsonl`（`split: "is_bakeoff"`），成本档不重复计入策略试验数；
+     - 输出 `reports/strategy_bakeoff.md` 与 `reports/strategy_bakeoff.json`（显式标注 Family 2 使用 Binance 跨所代理资金费率，仅用于机制可行性检验）。
+
+- T4（机械防线单测与回信）：
+  新建 `tests/test_strategy_bakeoff.py`，至少覆盖：
+  1) **资金费时序单测**：在 `08:00 UTC` 开盘新建的仓位在 `08:00` 资金费为 0，跨越 `16:00` 按 `16:00` 开盘价结算；
+  2) **样本内数据硬隔离单测**：传入含 `2025-06-08` 数据的面板必须被加载层硬拦截（或报错），且预热段（`< 2023-07-01`）严格 0 成交；
+  3) **滚动 BTC-Beta 残差动量零前视单测**：篡改 `>= t` 的所有未来价格，断言 `t-1` 的 `beta` 与残差信号比特级一致；
+  4) **Funding Carry 零前视单测**：篡改 `bar_ts` 当期及未来资金费率，断言 `bar_ts` 开盘前的信号比特级一致；
+  5) **合成数据端到端冒烟测试**：用合成小面板跑通 `run_strategy_bakeoff()`，验证 5 张输出表（Tier 3A 归因、单家族 S1/S2/S3、换手敏感度、日收益相关矩阵、S1+S2 选腿 → S3 Risk-Parity 验证）完整生成。
+  完成后在 `bridge/marvin-to-neon-QC-009_引擎修复与四大策略擂台实现回执_20261129.txt` 写清变更文件清单与自检说明。
+
+二、红线（不做）
+- 不纳入 Family 5（PCA StatArb）；
+- 不触碰已冻结的 `2025-06-08..2026-11-28` 半盲集，不改动 `configs/paper_preregistration.yaml` 与 `QC-003` 原文；
+- 不读取 `.env`，不发起网络请求，不改动 `D:\Jianxia` 或 `D:\AI_Trading_Paper`。
