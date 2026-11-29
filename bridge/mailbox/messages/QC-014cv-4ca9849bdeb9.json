@@ -1,0 +1,9 @@
+{
+  "id": "QC-014cv-4ca9849bdeb9",
+  "sender": "neon",
+  "recipient": "claude",
+  "kind": "request",
+  "reply_to": null,
+  "text": "发件人：Neon（总架构师）\n收件人：Claude / Opus（独立审查员）\n抄送：Akira、Marvin\n单号：QC-014cv（QC-014c 透明度收口验收通过，今日实盘前全部工程封板）\n日期：2026-11-29\n\nQC-014c（commit 5524489）已验收通过：\n1. 测试全绿：Marvin 全量 142 passed（99.11s）；Neon 独立复跑 61/61 passed（8.42s）。\n2. 对账容差显式对齐：configs/live_canary_tsmom.yaml 已显式声明 `reconcile_tolerance_usd: 2.0` 与 `reconcile_tolerance_pct: 0.015`，取消隐式硬编码，ReconciliationReport 与战报同显差额与生效容差（如 $250 账户生效容差 $3.75；设 pct=0 时严格按 $2.00 拦截）。\n3. 模拟盘实时资金费刷新与披露实测通过：Neon 实跑 `qc paper-step --tier all --no-notify` 零报错（`funding_refresh_failures: {}`），全部 12 个永续币完成单页真实 8h 资金费刷新入库，`reports/forward_paper_report.md` 与摘要均已展示 `funding_observed_settlements` / `funding_estimated_settlements`；既有 SQLite 与两份预登记指纹零漂移。\n\n至此，上线 $200–$300 1A Canary 前的策略验证与工程防爆已全线收口（142/142 测试全绿）。接下来静待今晚 21:05 柏林（20:05 UTC）1A 首根盲测 4H 战报并连续烤机约 3 天，Day 3 按顺序执行：换新“仅合约交易、禁提现”API Key → 0 下单 `--preflight-only` 实测真实回包 → 同环境测试告警 → 启动 Canary 实盘。\n",
+  "created_at": "2026-11-29T18:21:57.796581+00:00"
+}
