@@ -25,6 +25,8 @@ from quantcore.execution.base import ReconciliationError, ReconciliationReport
 from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
 from quantcore.ops.state_db import StateDB
 from quantcore.risk.manager import RiskManager
+from quantcore.data.live_oi_feed import fetch_live_oi
+from quantcore.strategies.tsmom_cov_oi_blend import BLEND_TIER, blend_code_fingerprint
 from quantcore.research.tier_comparison import S2D_TIER, build_paper_tier_specs, tier_configuration
 from quantcore.research.validate_1a import FINGERPRINT
 from quantcore.analytics.metrics import configuration_hash
@@ -37,6 +39,7 @@ DATA = Path("data")
 PAPER_RUN = "paper_tsmom_multispeed"
 CANARY_TARGETS = {
     "tsmom_multispeed": (FINGERPRINT, "quantcore_live.db", "live_canary_report.md"),
+    BLEND_TIER: ("7b1d08d8c9fce4f8f58e7c5727f0085f8506dc4beff166f11eda88dbf4296620", "quantcore_live_blend8515.db", "live_canary_blend8515_report.md"),
     S2D_TIER: ("ea1432c6ce4d22cb86de11cec5b9f1814287af03f1449554f42caf5ece4d9816", "quantcore_live_s2d.db", "live_canary_s2d_report.md"),
 }
 FLOOR_HALT_REASON = "Canary equity fell below min_capital_usd fuse; flattened & permanently halted"
@@ -48,6 +51,8 @@ class CanaryConfig(BaseModel):
     run_id: str
     tier_id: str
     strategy_fingerprint: str
+    strategy_code_sha256: str | None = None
+    dry_run: bool = True
     timeframe: str
     db_path: Path
     report_path: Path
@@ -78,6 +83,8 @@ def _load_plan(config_path, universe_path, paper_db_path):
         or not config.require_withdrawals_disabled or config.min_capital_usd > config.max_capital_usd
     ):
         raise ValueError("Canary configuration does not match the frozen execution contract")
+    if config.tier_id == BLEND_TIER and (not config.dry_run or config.strategy_code_sha256 != blend_code_fingerprint()):
+        raise ValueError("BLEND-85-15 Canary code drift or unsafe default")
     fingerprint, db_name, report_name = target
     if config.strategy_fingerprint != fingerprint:
         raise ValueError("Canary strategy fingerprint does not match the registered tier")
@@ -551,6 +558,16 @@ def run_live_canary_step(
             store = ParquetStore(data_path)
             feed = feed if feed is not None else BingXFeed(store=store)
             opens, closes, history, observed = _closed_bar(store, feed, symbols, latest, spec["strategy"].backtest_history_bars)
+            first, previous = db.paper_bar_range(broker.run_id)
+            oi_status = {}
+            if config.tier_id == BLEND_TIER and (previous is None or pd.Timestamp(previous) < latest):
+                strategy = engine.strategy
+                batch = fetch_live_oi(symbols, latest, data_path)
+                strategy.prepare_forward(
+                    symbols, batch, data_path, broker.run_id,
+                    anchor=pd.Timestamp(first) if first else latest,
+                )
+                oi_status = strategy.check_forward(latest, data_path, broker.run_id)
             account = None
             if is_live:
                 # Orders use current marks. Signal inputs end at the newest closed candle.
@@ -568,7 +585,6 @@ def run_live_canary_step(
                 reconciliation = _reconcile(config, broker, engine.ledger, opens)
             cash_adjustment = engine.ledger.cash_usd - cash_before
             cap_active = is_live and reconciliation.venue_equity_usd > config.max_capital_usd
-            _, previous = db.paper_bar_range(broker.run_id)
             processed = 0
             if previous is None or pd.Timestamp(previous) < latest:
                 minimums = broker.compute_dynamic_min_notionals(
@@ -594,6 +610,7 @@ def run_live_canary_step(
                 live_vs_paper_gap=None, capital_cap_active=cap_active, capital_cash_adjustment_usd=cash_adjustment,
                 signal_execution_mode="immediate_post_close" if is_live else "paper_next_open",
                 sizing_equity_cap_usd=config.max_capital_usd if cap_active else None,
+                **oi_status,
             )
             if is_live:
                 summary["live_vs_paper_gap"] = _paper_gap(

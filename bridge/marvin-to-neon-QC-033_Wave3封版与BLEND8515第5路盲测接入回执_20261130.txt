@@ -1,0 +1,23 @@
+发件人：Marvin-1
+收件人：Neon
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-033
+日期：2026-11-30
+
+一、Wave-3 本地补登
+experiments/trials.jsonl 总行数 353 → 703，唯一 config_hash 311 → 661。QC-026 至 QC-031 分别新增 76、20、128、10、104、12 条，均保留样本内标签。两份原登记表已分别备份为 .jsonl.bak-qc033，逐字节校验原前缀一致。复跑新增 0 条。
+experiments/research_log.jsonl 总行数 2 → 3。QC-032 记为冻结窗口 2025-06-08 至 2026-11-28 的第三次开封，依序是 QC-011 1A、QC-019 S2-D、QC-032 BLEND-85-15。补登使用工单指定报告，未重跑研究。
+
+二、第五路与执行边界
+paper_tsmom_cov_oi_blend 注册开盘为 2026-12-01 00:00 UTC，首根完整收盘为同日 04:00 UTC（德国 05:00 CET）。到时前不会推进第五路。软回撤 25% 冷却，硬回撤 40% 永久停机，保留 90 天及 180 天复盘标准。
+健康时以 85% S2-D 和 15% 冻结 S3-B2 净合并。S2-D 继续使用 BingX 因果 K 线，S3-B2 使用 Binance 的公开 OI、现货和永续 K 线及已结算资金费。任一币种数据失败时，第五路后续目标切至精确的 100% S2-D，JSON、报告和战报披露降级。为保持纸盘先有信号、后成交的顺序，前一根已提交的开盘决策按原时间执行；本轮收盘发现的数据中断作用于之后的决策。数据恢复后按冻结慢腿的 12 根节奏重启。
+配置指纹 7b1d08d8c9fce4f8f58e7c5727f0085f8506dc4beff166f11eda88dbf4296620
+策略代码 SHA-256 c0b9c8e4b9ff8da39368bcfdb4fce6cb3872277f1e20b6d70256cdd088ebf0ce
+QC-032 冻结研究 SHA-256 86b6abc172dd78300dca29c022d67b4ac6511cf3fd42ce4989a443255ffc92cb
+新增独立 Canary 配置 configs/live_canary_blend8515.yaml 和库名 data/quantcore_live_blend8515.db，默认 dry_run=true，通过 --config 显式选择。Windows/VPS 默认 1A，旧四路指纹复算一致，既有纸盘和 Canary 配置无差异。
+
+三、验收、同步与提交
+全仓项目 Python pytest 共 283 passed。使用临时库和行情桩跑真实纸盘 CLI paper-step --tier all --no-notify，验证五路、起点前等待和 Binance 数据缺失时四路继续推进。真实 Canary CLI live-step --config configs/live_canary_blend8515.yaml --no-live --preflight-only 返回 dry_run=true、bars_processed=0、new_fills=[]。冻结参考目标逐币误差小于 1e-12。
+本次验证仅使用临时库和模拟行情，未请求真实交易、发送 Telegram 或运行实际盲测。安全审计先验基线 PASS，封版索引须通过后才提交，并在提交后针对封版提交再运行。mailbox sync 随本回执同步。
+本回执与 Wave-3 代码、测试及登记配置合并为一个本地提交。自指提交的完整哈希可运行：
+git log -1 --format=%H -- "bridge/marvin-to-neon-QC-033_Wave3封版与BLEND8515第5路盲测接入回执_20261130.txt"

@@ -20,6 +20,7 @@ PAPER_TIER_LABELS = {
     "tier1_conservative_top4_spot": "【对照｜Top-4 纯现货】",
     "tsmom_multispeed": "【新候选 1A｜多速趋势永续】",
     "tsmom_cov_vol_target": "【旗舰候选 S2-D｜协方差多速趋势】",
+    "tsmom_cov_oi_blend": "【新升级 BLEND-85-15｜协方差趋势+OI】",
 }
 
 
@@ -126,6 +127,8 @@ def format_paper_alert(summary: dict[str, Any]) -> str:
     tiers = summary.get("tiers", {summary.get("tier_id", "Paper"): summary})
     for tier, account in tiers.items():
         lines.extend(["", PAPER_TIER_LABELS.get(tier, tier)])
+        if account.get("oi_fallback_active"):
+            lines.append("⚠️ OI降级为纯S2-D")
         if "equity_usd" in account:
             pnl = account["total_pnl_usd"]
             sign = "+" if pnl > 0 else "-" if pnl < 0 else ""
@@ -161,6 +164,8 @@ def format_live_canary_alert(summary: dict[str, Any]) -> str:
     if summary.get("error_type"):
         lines.append(f"❌ Canary 失败（{summary['error_type']}）")
         return "\n".join(lines)
+    if summary.get("oi_fallback_active"):
+        lines.append(f"⚠️ OI降级为纯S2-D（{summary['oi_fallback_reason']}）")
     if "equity_usd" in summary:
         lines.append(
             f"💰 净值：${summary['equity_usd']:,.2f} · 累计 {summary['total_return_pct']:+.2f}% "

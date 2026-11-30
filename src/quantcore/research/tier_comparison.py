@@ -31,6 +31,7 @@ from quantcore.strategies.base import BaseStrategy
 from quantcore.strategies.cross_momentum import CrossSectionalMomentumStrategy
 from quantcore.strategies.mean_reversion import PortfolioAllocator, RegimeMeanReversionStrategy
 from quantcore.strategies.trend_vol_target import TrendVolTargetStrategy
+from quantcore.strategies.tsmom_cov_oi_blend import BLEND_TIER, FROZEN_RESEARCH_SHA256, CovOIBlendStrategy
 from quantcore.strategies.tsmom_cov_vol_target import CovVolTargetTSMOMStrategy
 from quantcore.strategies.tsmom_multispeed import MultiSpeedTSMOMStrategy
 
@@ -45,11 +46,19 @@ class BuyAndHoldStrategy(BaseStrategy):
     def compute_targets(self, history: dict[str, pd.DataFrame], bar_ts: pd.Timestamp) -> dict[str, float]:
         return {self.symbol: 1.0} if self.symbol in history else {}
 
-
 S2D_TIER = CovVolTargetTSMOMStrategy.name
 
 
 def _strategy_parameters(value: Any) -> Any:
+    if isinstance(value, CovOIBlendStrategy):
+        return {
+            "class": type(value).__qualname__,
+            "parameters": {
+                "core": _strategy_parameters(value.core), "fast_share": value.fast_share,
+                "slow_rebalance_bars": value.slow_rebalance_bars,
+                "frozen_research_sha256": FROZEN_RESEARCH_SHA256,
+            },
+        }
     if isinstance(value, BaseStrategy):
         parameters = vars(value).copy()
         if isinstance(value, CovVolTargetTSMOMStrategy):
@@ -343,6 +352,14 @@ def build_paper_tier_specs(
         "symbols": top12_swap,
         "is_swap": True,
         "strategy": CovVolTargetTSMOMStrategy(),
+        "risk": baseline["risk"],
+        "costs": baseline["costs"],
+    }, {
+        "id": BLEND_TIER,
+        "label": "BLEND-85-15: S2-D + S3-B2 OI",
+        "symbols": top12_swap,
+        "is_swap": True,
+        "strategy": CovOIBlendStrategy(),
         "risk": baseline["risk"],
         "costs": baseline["costs"],
     }]

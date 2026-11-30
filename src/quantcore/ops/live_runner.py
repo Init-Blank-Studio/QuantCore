@@ -22,6 +22,8 @@ from quantcore.engine.runner import PortfolioEngine
 from quantcore.execution.bingx_time import bingx_error_summary, sync_bingx_time
 from quantcore.execution.simulated import SimulatedBroker
 from quantcore.ops.state_db import StateDB
+from quantcore.data.live_oi_feed import fetch_live_oi
+from quantcore.strategies.tsmom_cov_oi_blend import BLEND_START, BLEND_TIER, blend_code_fingerprint
 from quantcore.research.tier_comparison import S2D_TIER, build_paper_tier_specs, tier_configuration
 
 
@@ -163,6 +165,7 @@ DEFAULT_REGISTRATION_PATHS = (
     Path("configs/paper_preregistration.yaml"),
     Path("configs/paper_preregistration_tsmom.yaml"),
     Path("configs/paper_preregistration_s2d.yaml"),
+    Path("configs/paper_preregistration_blend8515.yaml"),
 )
 PAPER_TIERS = ("tier3a_balanced_ls_swap", "tier1_conservative_top4_spot")
 
@@ -185,7 +188,13 @@ def _paper_plan(universe_path: Path, registration_path: Path) -> _PaperPlan:
     declared = registered["tiers"]
     if not isinstance(declared, dict) or not declared:
         raise ValueError("The preregistration must declare at least one paper tier")
-    allowed = {*PAPER_TIERS, "tsmom_multispeed", S2D_TIER}
+    allowed = {*PAPER_TIERS, "tsmom_multispeed", S2D_TIER, BLEND_TIER}
+    if BLEND_TIER in declared and (
+        start != BLEND_START or registered.get("registered_start_utc") != start.isoformat()
+        or registered.get("tier_id") != BLEND_TIER or registered.get("run_id") != f"paper_{BLEND_TIER}"
+        or registered.get("strategy_code_sha256") != blend_code_fingerprint()
+    ):
+        raise ValueError("BLEND-85-15 code or preregistration drift")
     specs = {
         spec["id"]: spec for spec in build_paper_tier_specs(
             universe["top4_spot"], universe["top12_spot"], universe["top12_swap"],
@@ -205,10 +214,11 @@ def _history_bars(spec) -> int:
     return max(300, int(getattr(spec["strategy"], "backtest_history_bars", 300)))
 
 
-def _advance_paper(db, spec, prices, rates, start, latest):
+def _advance_paper(db, spec, prices, rates, start, latest, data_path):
     run_id = f"paper_{spec['id']}"
     first_bar, watermark = db.paper_bar_range(run_id)
-    first_checked = first_bar if spec["id"] == S2D_TIER else watermark
+    is_blend = spec["id"] == BLEND_TIER
+    first_checked = first_bar if spec["id"] in {S2D_TIER, BLEND_TIER} else watermark
     if first_checked and pd.Timestamp(first_checked) < start:
         raise ValueError(f"{run_id} already contains bars before the preregistered start")
     next_bar = pd.Timestamp(watermark) + BAR if watermark else start
@@ -222,8 +232,13 @@ def _advance_paper(db, spec, prices, rates, start, latest):
     halt_triggered = False
     missing = []
     blocked_at = None
+    oi_status = {"oi_fallback_active": False, "oi_fallback_reason": None} if is_blend else {}
+    if is_blend and next_bar <= latest:
+        strategy = spec["strategy"]
+        batch = fetch_live_oi(spec["symbols"], latest, data_path)
+        strategy.prepare_forward(spec["symbols"], batch, data_path, run_id, anchor=start)
     for timestamp in pd.date_range(next_bar, latest, freq=BAR):
-        if spec["id"] == S2D_TIER:
+        if spec["id"] in {S2D_TIER, BLEND_TIER}:
             window = pd.date_range(end=timestamp, periods=history_bars, freq=BAR)
             missing = [symbol for symbol in spec["symbols"] if not window.isin(prices[symbol].index).all()]
         else:
@@ -234,6 +249,8 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         opens = {s: float(prices[s].at[timestamp, "open"]) for s in spec["symbols"]}
         closes = {s: float(prices[s].at[timestamp, "close"]) for s in spec["symbols"]}
         histories = {s: prices[s].loc[:timestamp].tail(history_bars) for s in spec["symbols"]}
+        if is_blend:
+            oi_status = strategy.check_forward(timestamp, data_path, run_id)
         was_halted = engine.risk_manager.halted
         was_permanent = engine.risk_manager.permanent_halt
         snapshot = engine.step_bar(
@@ -247,6 +264,7 @@ def _advance_paper(db, spec, prices, rates, start, latest):
         )
         processed += 1
     return {
+        **oi_status,
         "tier_id": spec["id"], "bars_processed": processed, "missing_symbols": missing,
         "blocked_at_utc": blocked_at, "halt_triggered": halt_triggered,
         "waiting_for_first_complete_bar": latest < start,
@@ -322,7 +340,10 @@ def _paper_report(db, prices, latest, report_path, updates, plans):
         funding_observed = int(ledger.get("funding_observed_settlements", 0))
         funding_estimated = int(ledger.get("funding_estimated_settlements", 0))
         lines.append(f"- Funding settlements {funding_observed} observed · {funding_estimated} estimated")
-        failures = updates.get(tier, {}).get("funding_refresh_failures", {})
+        update = updates.get(tier, {})
+        if update.get("oi_fallback_active"):
+            lines.append(f"- oi_fallback_active: true · {update['oi_fallback_reason']}")
+        failures = update.get("funding_refresh_failures", {})
         for symbol, error in sorted(failures.items()):
             lines.append(f"- Funding refresh failed for {symbol} ({error}); applied estimated rates where held.")
         if not last_bar or not rows["snapshot"]:
@@ -489,7 +510,7 @@ def run_paper_update(
                 if history is not None and not history.empty:
                     rates[symbol] = dict(zip(history["timestamp"], history["funding_rate"]))
         updates = {
-            tier: _advance_paper(db, plans[tier].specs[tier], prices, rates, plans[tier].start, latest)
+            tier: _advance_paper(db, plans[tier].specs[tier], prices, rates, plans[tier].start, latest, data_path)
             for tier in tiers
         }
         for tier, update in updates.items():

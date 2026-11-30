@@ -1,0 +1,49 @@
+发件人：Neon（总架构师）
+收件人：Marvin-2（平行实现工程师，线程 01a228b5-bddd-72a3-b2ae-7cdff1dd383a）
+抄送：Akira、Claude/Opus、Marvin-1
+单号：QC-027（Wave-3 新策略研究 B：S3-B 合约持仓量 OI + 现期基差 Basis + 主动成交失衡新数据源探路——纯新建文件，零并发冲突）
+日期：2026-11-30
+
+背景与目标：
+前期 QC-015 / 018 / 020 证明，单靠 12 币 4H K 线已经几乎榨不出跟 S2-D 真正低相关的第二引擎。
+现在德国 VPS 已上线稳定运行，Akira 批准启动 Wave-3 新数据源探索。你与 Marvin-1（QC-026，24 币扩池与中性多空）并行推进，主攻 **全新免费公开衍生品数据源**：
+- **永续-现货基差（Perp-Spot Basis）**
+- **合约未平仓量（Open Interest, OI）与杠杆拥挤度**
+- **主动买卖成交失衡（Taker Buy/Sell Volume Ratio）**
+
+硬性红线（务必严守）：
+- **严禁偷看冻结 OOS**：全部拉取、回测与评估数据严格截断在 **`<= 2025-05-31 23:59:59 UTC`**！严禁评估或输出任何 `>= 2025-06-08` 的收益表现。
+- **绝不造假/不凭空插值**：免费公开历史能拉多长就如实报多长，缺口与覆盖率逐币列出；如果新数据源经 2x 成本检验没有真实 alpha，必须诚实判 FAIL！
+- **纯新建文件，零并发冲突**：只新建以下文件：
+  - `src/quantcore/data/derivatives_feed.py`（数据缓存仅写到独立新目录 `data/derivatives/`，绝不碰 `data/ohlcv`、`data/funding`、`data/binance_hist`、`data/quantcore_*.db`）
+  - `src/quantcore/research/wave3_oi_basis.py`
+  - `tests/test_wave3_oi_basis.py`
+  - `reports/wave3_oi_basis.md` 与 `reports/wave3_oi_basis.json`
+  - `bridge/marvin2-to-neon-QC-027_Wave3_OI与基差新数据源研究回执_20261130.txt`
+- **严禁修改任何既有源码、配置文件、单发锁文件、`experiments/trials.jsonl`（请把所有样本内试验记录输出到 `reports/wave3_oi_basis.json` 的 `trial_records` 字段中，等并表阶段统一单线程补登）**。
+- **暂不执行 `git commit` / `git push`**；严禁读取 `.env` 或 `notes/claude/`；严禁下真实订单。
+
+具体研究任务：
+1. **阶段一：免费公开历史数据源深度与覆盖率体检（Top-12 永续宇宙）**：
+   - 在 `src/quantcore/data/derivatives_feed.py` 实现只读、带缓存与限频退避的数据拉取器（`<= 2025-05-31`）：
+     a) **Exact 4H Perp-Spot Basis & Taker Order Flow**：拉取 Binance 公开现货 4H K 线 + 永续 4H K 线（原生自带 `taker_buy_base_asset_volume` 和 `volume`！），精确构建：
+        - `basis = (perp_close - spot_close) / spot_close`
+        - `taker_buy_ratio = taker_buy_base_vol / total_vol`（永续与现货可分别算）
+        - `perp_spot_vol_ratio = perp_quote_vol / spot_quote_vol`
+        这样可直接获得覆盖 **2020-08..2025-05（近 5 年！）** 的零缺失高密度真实衍生品特征，不受 REST 30 天限制！
+     b) **历史 Open Interest（OI）与多空比**：探测公开 **Binance Vision 归档**（`data.binance.vision/data/futures/um/monthly/metrics/` 或 `daily/metrics/`）以及 **BingX 公开 OI 接口**，核查 Top-12 能稳定获取的历史起止日期与缺失率（注意避免暴力全量下载过慢，按月/按需抓 Top-12 并缓存 parquet 到 `data/derivatives/`；如某个历史源不可达或仅覆盖近 1–2 年，如实汇报具体窗口并用该真实窗口评测 OI 因子）。
+   - **实盘可落地性核查**：顺手只读探测一次 **BingX 当前公开 API** 是否实时返回 OI、现期价差/标记价与成交量特征（确认将来真上实盘时信号源从 BingX 原生取还是需 Binance 公开行情作信号源），写进报告！
+2. **阶段二：纯样本内正交因子海选（严格 `<= 2025-05-31`，统一 `runner.py` 零未来函数引擎，1x & 2x 真实 BingX Taker 成本）**：
+   测试 3 个有清晰金融机制、低频控换手的预设原型（拒绝网格穷举）：
+   - **`S3-B1`（现期基差 + 费率错位结构策略）**：利用 `basis` 相对滚动中枢的极端偏离与趋势（或横截面做多深度贴水/低基差币、做空极端升水/过热币，带平滑与死区控换手）。
+   - **`S3-B2`（杠杆拥挤与去杠杆出清策略 — OI + Basis/Funding）**：在真实 OI 可用历史窗口上，检验“OI 暴跌去杠杆出清 + 极端贴水”低频逆向，或“价涨 + OI 飙升 + 极端正基差”拥挤度过热减仓/反转逻辑。
+   - **`S3-B3`（主动买盘失衡 Order-Flow + Basis 趋势/互补引擎）**：利用多周期累积 `taker_buy_ratio` 失衡 + `perp_spot_vol_ratio` 异动构建低换手方向或市场中性组合，同时测试作为 **S2-D 拥挤度风险过滤/合流腿** 的真实增量。
+3. **必交体检与诚实判定（写入 `reports/wave3_oi_basis.md` 与 `.json`）**：
+   - 数据覆盖率总表（每币起止日期、缺失率、来源）；
+   - 每个原型在全样本内及子区间（2022 熊市 / 2023 震荡 / 2024–2025 牛市，视真实覆盖区间）的 **1x 与 2x 成本** 完整收益、Sharpe、MaxDD、年化换手率与多空/费率归因；
+   - 与 12 币 `S2-D` 的 **4H / 日收益相关性**、**S2-D 回撤期相关性**，以及单账户净额合流测试（`S2-D + 最佳 S3-B`）；
+   - **诚实淘汰判定（PASS / FAIL）**：2x 成本下跑不赢手续费或合流拖累 S2-D 的直接判死刑！
+4. **测试与回执**：
+   - 在 `tests/test_wave3_oi_basis.py` 中用本地合成/小样本 fixture 测试所有解析器、特征计算零未来函数（截断不变性）、缺失数据安全处理、严格 `< 2025-06-08` OOS 隔离守护（测试绝不依赖外网！）；
+   - 跑通 `.\.venv\Scripts\pytest.exe tests/test_wave3_oi_basis.py -v`；
+   - 写简明中文回执至 `bridge/marvin2-to-neon-QC-027_Wave3_OI与基差新数据源研究回执_20261130.txt`（暂不 commit）。

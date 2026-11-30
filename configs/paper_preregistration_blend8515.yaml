@@ -1,0 +1,18 @@
+start_utc: "2026-12-01T00:00:00+00:00"
+registered_start_utc: "2026-12-01T00:00:00+00:00"
+tier_id: "tsmom_cov_oi_blend"
+run_id: "paper_tsmom_cov_oi_blend"
+strategy_code_sha256: "c0b9c8e4b9ff8da39368bcfdb4fce6cb3872277f1e20b6d70256cdd088ebf0ce"
+timeframe: "4h"
+tiers:
+  tsmom_cov_oi_blend: "7b1d08d8c9fce4f8f58e7c5727f0085f8506dc4beff166f11eda88dbf4296620"
+benchmarks:
+  - "btc_buy_and_hold"
+  - "top12_equal_weight"
+stop_criteria:
+  hard_drawdown_permanent_halt_pct: 0.40
+  soft_trailing_drawdown_cooldown_pct: 0.25
+  review_90d_min_sharpe: 0.0
+  review_90d_max_short_leg_drag_pct: 0.15
+  review_180d_min_sharpe: 0.30
+  note: "BLEND-85-15 预登记停用与复盘门槛：触发硬回撤 40% 自动永久停机；满 90 天若 Sharpe < 0 或空头腿拖累超过初始本金 15% 强制复盘；满 180 天若 Sharpe < 0.30 且同时跑输 BTC BH 与 12 币等权则停用。"

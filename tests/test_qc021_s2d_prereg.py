@@ -18,6 +18,7 @@ from quantcore.ops import cli, live_canary, live_runner
 from quantcore.ops.alerts import format_paper_alert
 from quantcore.ops.state_db import StateDB
 from quantcore.research.tier_comparison import S2D_TIER, build_paper_tier_specs, tier_configuration
+from quantcore.strategies.tsmom_cov_oi_blend import BLEND_TIER
 from quantcore.strategies.tsmom_cov_vol_target import CovVolTargetTSMOMStrategy
 
 
@@ -30,7 +31,7 @@ LABEL = "【旗舰候选 S2-D｜协方差多速趋势】"
 OLDER = ("tier3a_balanced_ls_swap", "tier1_conservative_top4_spot", "tsmom_multispeed")
 
 
-def test_all_four_tier_fingerprints_and_pinned_covariance_defaults():
+def test_all_tier_fingerprints_and_pinned_covariance_defaults():
     universe = yaml.safe_load((ROOT / "configs/universe.yaml").read_text(encoding="utf-8"))
     specs = {row["id"]: row for row in build_paper_tier_specs(
         universe["top4_spot"], universe["top12_spot"], universe["top12_swap"],
@@ -39,7 +40,7 @@ def test_all_four_tier_fingerprints_and_pinned_covariance_defaults():
     for path in live_runner.DEFAULT_REGISTRATION_PATHS:
         file = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
         declarations.update(file["tiers"])
-    assert tuple(declarations) == (*OLDER, S2D_TIER)
+    assert tuple(declarations) == (*OLDER, S2D_TIER, BLEND_TIER)
     for name, fingerprint in declarations.items():
         assert configuration_hash(tier_configuration(specs[name])) == fingerprint
 
@@ -108,7 +109,7 @@ def test_four_tier_cli_and_s2d_has_no_backfill_with_362_causal_bars(workspace, m
     started = CliRunner().invoke(cli.app, ["paper-step", "--tier", "all"])
     assert started.exit_code == 0, started.output
     before = json.loads(started.output)["tiers"]
-    assert tuple(before) == (*OLDER, S2D_TIER)
+    assert tuple(before) == (*OLDER, S2D_TIER, BLEND_TIER)
     assert all(before[name]["bars_processed"] > 0 for name in OLDER)
     assert before[S2D_TIER]["waiting_for_first_complete_bar"] and before[S2D_TIER]["bars_processed"] == 0
     assert LABEL in format_paper_alert({"tiers": before})
