@@ -15,11 +15,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import logging
+import math
 from pathlib import Path
 from typing import Any
 
 from quantcore.core.ledger import PortfolioLedger
 from quantcore.core.types import OrderIntent, OrderSide, RiskConfig, make_client_order_id
+
+
+logger = logging.getLogger(__name__)
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 @dataclass(frozen=True)
@@ -118,32 +133,64 @@ class RiskManager:
         min_notional_by_symbol: dict[str, float] | None = None,
     ) -> RiskDecision:
         """Sanitize strategy target weights into safe, cost-aware executable order intents."""
-        eq = ledger.equity(prices)
-        current_weights = ledger.current_weights(prices)
-        all_symbols = sorted(set(raw_targets.keys()) | set(current_weights.keys()))
+        quantities, marks, invalid = {}, {}, []
+        for symbol, position in ledger.positions.items():
+            qty = _finite_float(position.qty)
+            if qty is None:
+                invalid.append(f"position quantity {symbol}={position.qty!r}")
+                continue
+            if abs(qty) < 1e-12:
+                continue
+            quantities[symbol] = qty
+            price = _finite_float(prices.get(symbol))
+            if price is None or price <= 0:
+                invalid.append(f"position mark {symbol}={prices.get(symbol)!r}")
+            else:
+                marks[symbol] = price
 
-        # Advance unified bar cadence counter consistently on every evaluated bar
-        self.bar_counter += 1
+        eq, current_weights = None, {}
+        if not invalid and _finite_float(ledger.cash_usd) is not None:
+            eq = _finite_float(ledger.equity(marks))
+            if eq is not None:
+                weights = ledger.current_weights(marks)
+                if all(math.isfinite(weight) for weight in weights.values()):
+                    current_weights = weights
+                else:
+                    eq = None
+        all_symbols = sorted(raw_targets.keys() | quantities.keys())
 
-        # 1. Check manual KILL_SWITCH file
-        if self.kill_switch_active():
-            self.halted = True
-            self.halt_reason = "KILL_SWITCH file active"
-            approved = {s: 0.0 for s in all_symbols}
+        def flatten(reason: str) -> RiskDecision:
+            approved = dict.fromkeys(all_symbols, 0.0)
             orders = self._build_orders(
-                run_id=run_id,
-                timestamp=timestamp,
-                approved=approved,
-                current_weights=current_weights,
-                equity=eq,
-                prices=prices,
-                min_notional_by_symbol=min_notional_by_symbol,
-                force_flatten=True,
-                reason="kill_switch_flatten",
+                run_id=run_id, timestamp=timestamp, approved=approved, current_weights=current_weights,
+                equity=eq, prices=prices, min_notional_by_symbol=min_notional_by_symbol,
+                force_flatten=True, reason=reason, position_quantities=quantities,
             )
             return RiskDecision(approved, orders, True, self.halt_reason)
 
-        # 2. Non-resettable HARD lifetime drawdown ceiling (against honest ledger.peak_equity_usd)
+        def reject(reason: str) -> RiskDecision:
+            logger.warning("%s: %s", run_id, reason)
+            return RiskDecision(dict(current_weights), [], False, reason)
+
+        # Advance unified bar cadence counter consistently on every evaluated bar.
+        self.bar_counter += 1
+
+        # 1. Manual emergency action does not need a valid portfolio valuation.
+        if self.kill_switch_active():
+            self.halted = True
+            self.halt_reason = "KILL_SWITCH file active"
+            return flatten("kill_switch_flatten")
+
+        # 2. A latched hard halt remains effective even if fresh marks are unavailable.
+        if self.permanent_halt and eq is None:
+            self.halted = True
+            return flatten("hard_drawdown_permanent_halt")
+        if eq is None:
+            if self.halted:
+                return flatten("risk_circuit_breaker")
+            detail = ", ".join(invalid) if invalid else "non-finite equity or holding weights"
+            return reject(f"Invalid valuation; rebalance skipped ({detail})")
+
         lifetime_peak = max(ledger.peak_equity_usd, eq)
         hard_dd = max(0.0, (lifetime_peak - eq) / lifetime_peak) if lifetime_peak > 0 else 0.0
         if self.permanent_halt or hard_dd >= self.config.max_hard_drawdown_pct:
@@ -153,19 +200,7 @@ class RiskManager:
                 f"PERMANENT HARD HALT: cumulative DD {hard_dd:.2%} >= {self.config.max_hard_drawdown_pct:.2%} "
                 "(manual reset required)"
             )
-            approved = {s: 0.0 for s in all_symbols}
-            orders = self._build_orders(
-                run_id=run_id,
-                timestamp=timestamp,
-                approved=approved,
-                current_weights=current_weights,
-                equity=eq,
-                prices=prices,
-                min_notional_by_symbol=min_notional_by_symbol,
-                force_flatten=True,
-                reason="hard_drawdown_permanent_halt",
-            )
-            return RiskDecision(approved, orders, True, self.halt_reason)
+            return flatten("hard_drawdown_permanent_halt")
 
         # 3. Soft circuit breakers (isolated from ledger reporting fields)
         if self.risk_peak_equity is None:
@@ -198,28 +233,26 @@ class RiskManager:
                 self.cooldown_remaining = max(1, self.config.cooldown_bars_after_halt // 3)
 
         if self.halted:
-            approved = {s: 0.0 for s in all_symbols}
-            orders = self._build_orders(
-                run_id=run_id,
-                timestamp=timestamp,
-                approved=approved,
-                current_weights=current_weights,
-                equity=eq,
-                prices=prices,
-                min_notional_by_symbol=min_notional_by_symbol,
-                force_flatten=True,
-                reason="risk_circuit_breaker",
-            )
-            return RiskDecision(approved, orders, True, self.halt_reason)
+            return flatten("risk_circuit_breaker")
 
-        # 4. Rebalance cadence gate (emergency flattens above always execute immediately)
+        # 4. Validate the entire batch before clamping. Never turn one bad target
+        # into a partial rebalance or mutate the persistent halt state.
+        targets = {}
+        for symbol, raw in raw_targets.items():
+            weight = _finite_float(raw)
+            if weight is None:
+                invalid.append(f"{symbol}={repr(raw)[:120]}")
+            else:
+                targets[symbol] = weight
+        if invalid:
+            return reject("Invalid target weights; rebalance skipped (" + ", ".join(invalid) + ")")
         if not self.is_rebalance_bar():
             return RiskDecision(current_weights, [], False, None)
 
-        # 5. Clamp per-asset weights and enforce allow_short
+        # 5. Clamp per-asset weights and enforce allow_short.
         approved = {}
         for s in all_symbols:
-            w = float(raw_targets.get(s, 0.0))
+            w = targets.get(s, 0.0)
             if not self.config.allow_short and w < 0.0:
                 w = 0.0
             w = max(-self.config.max_single_asset_weight, min(self.config.max_single_asset_weight, w))
@@ -256,46 +289,63 @@ class RiskManager:
         timestamp: datetime,
         approved: dict[str, float],
         current_weights: dict[str, float],
-        equity: float,
+        equity: float | None,
         prices: dict[str, float],
         min_notional_by_symbol: dict[str, float] | None,
         force_flatten: bool,
         reason: str,
+        position_quantities: dict[str, float] | None = None,
     ) -> list[OrderIntent]:
-        if equity <= 1e-6:
+        use_quantities = force_flatten and position_quantities is not None
+        equity = _finite_float(equity)
+        if not use_quantities and (equity is None or equity <= 1e-6):
             return []
 
         orders: list[OrderIntent] = []
-        deltas: list[tuple[str, float, float]] = []
-        for sym, target_w in approved.items():
-            px = prices.get(sym)
+        deltas: list[tuple[str, float, float, float]] = []
+        for sym, target in approved.items():
+            px = _finite_float(prices.get(sym))
             if px is None or px <= 0:
                 continue
-            cur_w = current_weights.get(sym, 0.0)
-            dw = target_w - cur_w
 
-            # No-Trade Zone (Deadband): skip tiny weight drift unless explicitly flattening to 0
-            is_exit = abs(target_w) < 1e-9 and abs(cur_w) > 1e-9
-            if not force_flatten and not is_exit and abs(dw) < self.config.rebalance_deadband_weight:
-                continue
-
-            delta_usd = dw * equity
-            min_notional = self.config.min_order_notional_usd
-            if min_notional_by_symbol and sym in min_notional_by_symbol:
-                min_notional = max(min_notional, float(min_notional_by_symbol[sym]))
-
-            if abs(delta_usd) < min_notional:
-                if not (is_exit and abs(delta_usd) >= 1.0):
+            if use_quantities:
+                # Close actual quantities, even if another asset has no valid mark.
+                position = _finite_float(position_quantities.get(sym, 0.0))
+                if position is None:
                     continue
-            deltas.append((sym, delta_usd, px))
+                qty = abs(position)
+                delta_usd = -position * px
+                is_exit = qty > 1e-12
+            else:
+                target_w = _finite_float(target)
+                cur_w = _finite_float(current_weights.get(sym, 0.0))
+                if target_w is None or cur_w is None:
+                    continue
+                dw = target_w - cur_w
+                is_exit = abs(target_w) < 1e-9 and abs(cur_w) > 1e-9
+                if not force_flatten and not is_exit and abs(dw) < self.config.rebalance_deadband_weight:
+                    continue
+                delta_usd = dw * equity
+                qty = abs(delta_usd) / px
 
-        # Sells first, buys second
-        deltas.sort(key=lambda item: item[1])
-        for sym, delta_usd, px in deltas:
-            side = OrderSide.BUY if delta_usd > 0 else OrderSide.SELL
-            qty = abs(delta_usd) / px
-            if qty <= 1e-12:
+            if not math.isfinite(delta_usd) or not math.isfinite(qty) or qty <= 1e-12:
                 continue
+            min_notional = _finite_float(self.config.min_order_notional_usd)
+            if min_notional is None:
+                continue
+            if min_notional_by_symbol and sym in min_notional_by_symbol:
+                venue_min = _finite_float(min_notional_by_symbol[sym])
+                if venue_min is None:
+                    continue
+                min_notional = max(min_notional, venue_min)
+            if abs(delta_usd) < min_notional and not (is_exit and abs(delta_usd) >= 1.0):
+                continue
+            deltas.append((sym, delta_usd, px, qty))
+
+        # Sells first, buys second.
+        deltas.sort(key=lambda item: item[1])
+        for sym, delta_usd, px, qty in deltas:
+            side = OrderSide.BUY if delta_usd > 0 else OrderSide.SELL
             cid = make_client_order_id(run_id, timestamp, sym, side)
             orders.append(
                 OrderIntent(

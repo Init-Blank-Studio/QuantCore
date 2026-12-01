@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import subprocess
 
 import numpy as np
 import pandas as pd
@@ -34,9 +35,21 @@ def test_exclusive_lock_refuses_all_replays(tmp_path):
 
 
 def test_strategy_fingerprint_stability_and_change_detection(tmp_path):
-    actual, sources = qc.fingerprint(ROOT)
+    # The QC-032 result is sealed against its historical code. The running
+    # engine and risk manager have since received the QC-043 safety fixes.
+    frozen_commit = "551aceea740ae4a3d83b0a1251249508757ef34b"
+    for name in qc.FROZEN_FILES:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(subprocess.check_output(["git", "cat-file", "blob", f"{frozen_commit}:{name}"], cwd=ROOT))
+    actual, sources = qc.fingerprint(tmp_path)
     assert actual == qc.PINNED_FROZEN_SHA256
     assert len(sources) == 20
+
+    safety_fix = "src/quantcore/risk/manager.py"
+    (tmp_path / safety_fix).write_bytes((ROOT / safety_fix).read_bytes())
+    with pytest.raises(ValueError, match="frozen strategy dependency fingerprint changed"):
+        qc.run_exam(tmp_path, None)
     f = tmp_path / "strategy.py"
     f.write_bytes(b"synthetic=1")
     stable, _ = qc.fingerprint(tmp_path, ("strategy.py",))

@@ -232,9 +232,9 @@ class PortfolioEngine:
         end_utc: str | None = None,
         funding_data: dict[str, pd.DataFrame] | None = None,
         warmup_bars: int = 180,
-        fresh_opens_only: bool = False,
+        fresh_opens_only: bool = True,
     ) -> EngineResult:
-        """Run a strictly causal multi-asset backtest over synchronized timestamps."""
+        """Advance a causal timeline, using stale closes for marks only by default."""
         if not data:
             raise ValueError("Backtest data dictionary is empty")
 
