@@ -1,0 +1,31 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-038（夜间排队任务 #3：12 月 2 日实盘点火前一键体检与 5 路盲测总评分卡工具 deploy/vps_health_report.py——纯新建文件，零冲突）
+日期：2026-12-01
+
+背景与目标：
+完成 QC-036 后自动接续执行本单。
+明天 12 月 1 日、后天 12 月 2 日就是 Akira 正式启动 `$250–$300` 实盘 Canary 点火的日子！
+目前德国 Hetzner VPS 正在 24/7 并排跑 5 路盲测模拟盘（`tier3a`, `tier1`, `1A`, `S2-D`, `BLEND-85-15`）+ 1 路 Canary 演练。请你打造一个**纯只读、零副作用、一键体检与盲测对比评分卡脚本** `deploy/vps_health_report.py`，让 Akira 在 12 月 2 日只需在 VPS（或本地备份库）上跑一行命令，3 秒拿到清晰的 **“GO / NO-GO 实盘放行体检单”**！
+
+硬性红线：
+- **纯只读体检，严禁写入数据库、严禁下单、严禁发 Telegram、严禁读取 `.env` 或打印任何密钥/真实 IP**！
+- **纯新建文件，零并发冲突**：
+  - 只新建：`deploy/vps_health_report.py`、`tests/test_vps_health_report.py`、`bridge/marvin-to-neon-QC-038_实盘前一键健康体检与盲测评分卡回执_20261201.txt`；
+  - 遵循 `QC-025a` 规范：脚本开头做 Python 3.12+ 版本守卫；
+  - 严禁修改既有源码、配置或 `experiments/trials.jsonl`，暂不 `git commit` / `git push`。
+
+具体功能要求（`uv run --frozen --no-env-file python deploy/vps_health_report.py [--db data/quantcore_paper.db] [--canary-db data/quantcore_live.db] [--json]`）：
+1. **5 路盲测战绩并排对比表（给 Akira 拍板 12 月 2 日上哪一路！）**：
+   - 以只读 SQLite URI（`mode=ro`）读取 `quantcore_paper.db`，并排汇总全部 5 路自预登记起点以来的：已跑完 4H 根数、最新收盘 UTC、当前净值、累计收益率、最大回撤、已成交笔数、实测 vs 估算资金费率结算数、是否有缺 K 线/停机标志、以及（对第 5 路 `BLEND-85-15`）是否发生过 `oi_fallback` 降级与降级次数；
+2. **指纹与配置防篡改核验**：
+   - 自动重算全部 5 份 `configs/paper_preregistration*.yaml` 与 3 份 `configs/live_canary_*.yaml` 的配置与策略指纹，逐一核对数据库 `paper_registration` 登记表无漂移；
+3. **Canary 演练账本 & 安全开关核验**：
+   - 若指定 `--canary-db` 存在，只读检查 Canary 演练最新水位、净值、回撤、是否有未解除 `permanent_halt`、以及根目录是否存在 `KILL_SWITCH`；
+4. **明确给出 `GO_LIVE_READINESS: READY / WAIT / BLOCKED` 放行判定**：
+   - 例如：目标候选路线至少已跑满 18 根完整 4H 盲测（满 72 小时 = 3 天）、0 缺 K 线阻塞、0 指纹漂移、0 估算资金费率、Canary 演练无报错、无 `KILL_SWITCH` -> 绿灯 `READY`；未满 18 根 -> `WAIT`；有指纹漂移或停机报错 -> `BLOCKED`；
+   - 支持同时输出终端简洁中文大白话表 + `--json` 机器可读输出。
+5. **单元测试与回执**：
+   - 在 `tests/test_vps_health_report.py` 中用临时只读 SQLite 测试 `READY`、`WAIT`、`BLOCKED` 三种场景、`KILL_SWITCH` 检测、指纹漂移检测以及零写入副作用，跑通 `.\.venv\Scripts\pytest.exe tests/test_vps_health_report.py -v`；
+   - 写简明中文回执至 `bridge/marvin-to-neon-QC-038_实盘前一键健康体检与盲测评分卡回执_20261201.txt`（暂不 commit）。

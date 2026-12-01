@@ -1,0 +1,34 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-039（夜间排队任务 #4：超越朴素协方差的机构级组合构造数学研究——Garleanu-Pedersen L1 交易成本凸优化 + 层次风险平价 HRP——纯新建文件，零冲突）
+日期：2026-12-01
+
+背景与目标：
+完成 QC-038 后自动接续执行本单。
+Akira 敏锐指出：QC-036 淘汰了 8 种协方差矩阵微调，只证明“在原版硬死区框架内微调协方差窗长/半协方差没用”，**不代表组合构造数学没有更高上限**！
+本单直接上真正的机构级组合构造数学（均无需新数据源，`$300` 小资金即可直接落地，严格只读样本内 `2021-12-01..2025-05-31`）：
+
+1. **P1（Garleanu-Pedersen / Boyd 凸优化动态调仓 — 用 L1 交易成本惩罚替代拍脑袋 6pp 硬死区！）**：
+   - 在完全不改冻结信号向量 `s`（`S2-D` 与 `BLEND-85-15`）的前提下，每期直接求解精确凸优化问题（使用 `scipy.optimize`）：
+     `min_w  0.5 * lambda * (w^T Σ w) - s^T w + c_l1 * ||w - w_prev||_1`
+     受约束 `|w_i| <= 0.30`、`||w||_1 <= 1.20`；
+   - 仅测 2 档有明确物理含义的惩罚系数（`c_l1` 对应 BingX 1× 与 2× 真实单边交易成本，绝不网格穷举！），检验“边际阿尔法 > 边际风险 + 真实手续费才调仓”的理论最优解，能否比硬死区同时降换手、提 2× Sharpe、压低回撤！
+2. **P2（层次风险平价 HRP — López de Prado 2016，彻底告别不稳定的协方差求逆！）**：
+   - 按 90-bar 滚动相关性矩阵构建层次聚类树（`scipy.cluster.hierarchy`）与递归二分风险分配（HRP），再叠加冻结信号方向与 `25%` 目标波动率；
+   - 检验 HRP 是否比普通收缩协方差拥有更强的 **12/12 留一币稳定性** 和更低的 2022/2023/2024 极端回撤！
+3. **P3（组合级“去噪特征值截断” Marchenko-Pastur Random Matrix Theory 协方差去噪）**：
+   - 对 12×12 相关性矩阵按随机矩阵理论（RMT / 特征值截断清理噪音特征值）替代简单线性收缩，测纯数学去噪是否有真实 2× 增益。
+
+硬性红线：
+- **严格隔离冻结 OOS**：全部样本与回放硬截断在 **`<= 2025-05-31 23:59:59 UTC`**，严禁触碰 `data/derivatives_oos/` 或 `>= 2025-06-08`！
+- **纯新建文件，零并发冲突**：
+  - 只新建：`src/quantcore/research/wave4_portfolio_opt.py`、`tests/test_wave4_portfolio_opt.py`、`reports/wave4_portfolio_opt.md`、`reports/wave4_portfolio_opt.json`、`bridge/marvin-to-neon-QC-039_Wave4机构组合构造数学研究回执_20261201.txt`；
+  - 严禁修改既有源码、配置或 `experiments/trials.jsonl`（试验记录写入 JSON 的 `trial_records` 字段），暂不 `git commit` / `git push`；严禁读取 `.env` 或 `notes/claude/`。
+
+严格体检与裁决（对照冻结 `S2-D` 与 `BLEND-85-15`）：
+- 全 3.5 年 + 2022 熊 / 2023 震荡 / 2024–2025 牛震分段 1× & 2× 真实成本表现；
+- **12/12 留一币**（双指标：Sharpe 提升且 MaxDD 不恶化）；
+- **`$300` BingX 物理 `mode_a` 与盘中插针 0 强平检查**；
+- 诚实判定 PASS / FAIL（过关门槛：2× Sharpe 提升 >= +0.05、MaxDD 不恶化、LOO >= 10/12 双指标改善、`$300` 物理仍领先且 0 强平）；
+- 跑通 `.\.venv\Scripts\pytest.exe tests/test_wave4_portfolio_opt.py -v`（测试凸优化约束满足、HRP 权重和与零未来函数、OOS 截断守护），写简明中文回执。

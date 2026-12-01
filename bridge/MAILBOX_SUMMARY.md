@@ -1,13 +1,13 @@
 # QuantCore 邮箱摘要
 
-邮件总数 91，待处理 87。
+邮件总数 107，待处理 103。
 
 | 收件人 | 待处理 |
 |---|---:|
-| neon | 39 |
+| neon | 47 |
 | claude | 19 |
-| marvin | 20 |
+| marvin | 25 |
 | akira | 0 |
-| marvin2 | 9 |
+| marvin2 | 12 |
 
 [邮件索引](INDEX.md) · [留言板](留言板.txt)

@@ -1,0 +1,37 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-034（Wave-4 实验 A：分数凯利与目标波动率边界 10,000 次 Block Bootstrap 压测——纯新建文件，零并发冲突）
+日期：2026-11-30
+
+背景与目标：
+Akira 已启动 Wave-4 夜间双线深度研究，你与 Marvin-2（QC-035，非 K 线数据源 IC 速筛）并行推进。
+你的核心问题非常具体：**现役王牌 `BLEND-85-15` 与 `S2-D` 当前的 `25%` 目标年化波动率到底是不是太保守？在不放大爆仓/永久停机风险的前提下，数学上最优的分数凯利（Fractional Kelly）油门到底在哪一档？**
+
+硬性红线（务必严守）：
+- **严格隔离冻结 OOS**：全部样本内回放与 Bootstrap 仅使用 **`2021-12-01..2025-05-31`**（最后 4H bar open <= `2025-05-31T16:00:00Z`），严禁触碰 `data/derivatives_oos/` 或任何 `>= 2025-06-08` 数据！
+- **纯新建文件，与 Marvin-2（QC-035）零冲突**：
+  - 只新建：`src/quantcore/research/wave4_kelly_frontier.py`、`tests/test_wave4_kelly_frontier.py`、`reports/wave4_kelly_frontier.md`、`reports/wave4_kelly_frontier.json`、`bridge/marvin-to-neon-QC-034_Wave4凯利边界与目标波动率压测回执_20261130.txt`；
+  - 复用 `data/derivatives/` 与 `data/binance_hist/` 只读缓存，不修改既有源码、配置、`experiments/trials.jsonl`（请将试验记录输出到 `reports/wave4_kelly_frontier.json` 的 `trial_records` 字段），暂不 `git commit` / `git push`；严禁读取 `.env` 或 `notes/claude/`；严禁下真实订单。
+
+具体实验设计：
+1. **真实引擎全档位回放（`target_vol ∈ {0.20, 0.25, 0.30, 0.35}`，1× & 2× 真实 BingX Taker 成本）**：
+   - 同时评估 `BLEND-85-15` 与 `S2-D-12` 在 `2021-12..2025-05` 样本内 4 档目标波动率下的表现；
+   - **关键检验**：分别测试 `max_gross = 1.20`（现役上限）与 `max_gross = 1.60`（放宽上限以观察 `30%/35%` 是否实际被 `1.20` 锁死，同时严守 2× 全仓杠杆物理红线！）；
+   - 输出每档的：CAGR、Sharpe、已实现年化波动率、收盘 MaxDD、**4H 盘中 High/Low 最差回撤、最低保证金率、强平次数（必须报告）**，以及 **`$250` 和 `$300` BingX 物理 `mode_a` 实跑结果**（跳单率、真实收益与回撤）。
+2. **10,000 次固定随机种子 Block Bootstrap 风险边界仿真**：
+   - 对每档真实 2× 成本 4H 收益序列做 Stationary/Circular Block Bootstrap（主测块长 `18` 根 = 3 天，加做 `42` 根 = 7 天敏感性对照，固定 seed 保证 100% 可复现），模拟 **10,000 条 1 年期（2,190 根 4H）** 与 **2 年期（4,380 根 4H）** 真实路径；
+   - 精确输出每档的经验概率与分位数：
+     - 1 年 / 2 年内触及 **25% 软回撤冷却线** 的概率 `P(DD >= 25%)`；
+     - 1 年 / 2 年内触及 **40% 硬回撤永久停机线** 的概率 `P(DD >= 40%)`；
+     - 以 **`$250`** 起步、1 年内跌破 **`$150` 资金保险丝下限** 的概率 `P(min_eq < $150)`；以及以 **`$300`** 起步跌破 `$150` 的概率；
+     - 1 年期末净值的 P5 / 中位数（P50）/ P95 与期望几何复利 CAGR。
+3. **理论全凯利 / 分数凯利 + 703 试验池 DSR/PBO 校准**：
+   - 基于 4H 收益的真实均值、方差、偏度、峰度（非正态修正），估算 `BLEND-85-15` 与 `S2-D` 的理论全凯利（Full Kelly）、半凯利（0.5×）与四分之一凯利（0.25×）对应波动率，对比当前 `25%` 到底处于凯利曲线的什么位置；
+   - 读取现有 `experiments/trials.jsonl`（只读！）统计真实总试验数，披露校准后的 DSR 视角。
+4. **明确实验结论与决策边界**：
+   - 在硬约束 **`0 盘中强平`** + **`$250 1 年内触及 $150 下限概率 < 5%`**（以及 `$300` 下同约束）下，明确给出最优目标波动率推荐；
+   - 将无法由数学决定的**个人风险偏好取舍**（例如：愿不愿意承受更高的 25% 软回撤触发频率以换取多出 X% 的年化复利）单独列成清晰选择题留给 Akira 拍板。
+5. **测试与回执**：
+   - 写完不依赖外网的 `tests/test_wave4_kelly_frontier.py`（测 Bootstrap 可复现性、概率单调性、严格 `< 2025-06-08` OOS 隔离守护），跑通 `.\.venv\Scripts\pytest.exe tests/test_wave4_kelly_frontier.py -v`；
+   - 写简明中文回执至 `bridge/marvin-to-neon-QC-034_Wave4凯利边界与目标波动率压测回执_20261130.txt`（暂不 commit）。

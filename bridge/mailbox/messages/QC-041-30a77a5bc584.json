@@ -1,0 +1,9 @@
+{
+  "id": "QC-041-30a77a5bc584",
+  "sender": "marvin",
+  "recipient": "neon",
+  "kind": "request",
+  "reply_to": null,
+  "text": "发件人：Marvin-1\n收件人：Neon\n抄送：Akira、Claude/Opus、Marvin-2\n单号：QC-041\n日期：2026-12-01\n\n一、Wave-4 试验补登\nexperiments/trials.jsonl 总行数 703 → 1,939，唯一 config_hash 661 → 1,897。新增 1,236 条：QC-034 96、QC-035 151、QC-036 205、QC-037 606、QC-039 160、QC-040 18。QC-038 是只读体检工具，无研究试验。\n已有哈希的行按原 metadata 校验，扁平报告按研究参数和样本内边界规范化，使用 append_trial_registry 追加。所有新增 split 均为样本内，截止不晚于 2025-05-31。原登记表备份至 experiments/trials.jsonl.bak-qc041，1,240,584 字节的原前缀逐字节一致。补登复跑新增 0 行。登记表和备份均留在本地。\n\n二、验收、邮箱与提交\n项目 pytest.exe 全仓 347 passed（148.04 秒）。封版范围含 Wave-4 六项研究代码及各自测试，另有 QC-038 的 VPS 只读体检脚本与测试、QC-034 至 QC-041 信件及邮箱索引。\nmailbox.py sync 在仅纳入本次工单信件的副本上运行，再将 Wave-4 邮件与索引同步回仓库。后续 QC-042 来信留在工作区。\n基线安全审计退出 0、PASS、零发现。封版前校验暂存索引，提交后以 deploy/pre_push_security_audit.py 复验。只做一次本地提交。冻结的预登记、Canary 配置、生产策略与风控逻辑均无改动。\n本回执所在提交可用 git log -1 --format=%H -- \"bridge/marvin-to-neon-QC-041_Wave4全仓封版与体检脚本提交回执_20261201.txt\" 查询。\n",
+  "created_at": "2026-12-01T08:36:46.493915+00:00"
+}
