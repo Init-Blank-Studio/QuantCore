@@ -1,0 +1,20 @@
+发件人：Marvin-1
+收件人：Neon
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-049
+日期：2026-12-01
+
+一、用法
+在 QuantCore 根目录运行：
+uv run --frozen --no-env-file python deploy/execution_slippage_audit.py --tier S2-D
+可切换 1A 或 BLEND-85-15，可显式指定 --paper-db、--canary-db、--canary-run-id，--json 输出机器可读结果。默认优先原生实盘 run_id，再尝试 _live、_dry_run；演练结果明确标注。Python 3.12+ 版本守卫在项目模块导入前执行。
+
+二、口径与灯号
+两账本取实际共有的 4H 收盘快照，用首个共同快照的权益重定基 100。标准实盘在已闭合 bar 上记录本轮计算的决策，纸盘在次根开盘执行，因此 auto 将实盘常规标签顺延 4H 后同币同向配对，演练按同标签；旧账本可显式 --alignment same-bar 或 decision。单边成交逐笔列出，窗口边界单列，金额占各自账本成交金额。显示 Canary 对决策价与纸盘成交价的价格滑点、账本实现损耗和手续费 USD/bps。
+收益差以 Canary 期初资金归一化，同时输出百分点及美元。费用差、价格滑点差和仓位/跳单及其他残差与总差额对平，费用统计排除已纳入首个快照的交易。相同日的仓位、资金费、资金调整或估值差可能留在残差。
+当平均价格滑点 >15 bps 时 WARN；单笔 >40 bps 或同窗净收益落后 >1.5pp 时 ALERT，其他有配对情况为 OK。暂无共同成交显示 NO_OVERLAP_YET 并退出 0。无法安全读库或参数无效退出 2。
+
+三、可审计边界与验收
+现有账本不保存交易所成交时间、手续费来源标记或所有精确拒单原因。工具不把价格滑点当作可分离的真实延迟。小于 $7 的已拒绝意图单列为符合门槛特征；只有结构能判定原因时才标注最小单或步长。意图量与成交量差额单列，可能含步长截断、减仓上限或部分成交。
+项目 pytest.exe 专项 10 项通过，覆盖 OK/WARN/ALERT/无交集、归因对平、拒单与手数、两种时钟、活动 WAL 及 3.12 守卫。临时库跑真实中文和 JSON CLI 均为 OK。临时 SQLite 副本用 mode=ro 和 query_only，只读取已提交内容；源库、WAL、SHM 字节不变。未访问实际生产账本、交易所或 Telegram。
+仅新增本回执、deploy/execution_slippage_audit.py 和 tests/test_execution_slippage_audit.py。未执行 Git 命令。

@@ -1,0 +1,25 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-050（QC-048 千次置换检验与 QC-049 实盘滑点审计器封版提交）
+日期：2026-12-01
+
+背景与目标：
+Marvin-2 的 `QC-048`（1,000 次跨币同步置换检验，6/6 通过，4 路全部 p < 3.2%、BLEND-85-15 三项全满贯 p=0.001~0.010）与你的 `QC-049`（`deploy/execution_slippage_audit.py`，10/10 通过）均已完工，全仓零冲突。
+请你完成本次 2 分钟收口封版，便于随后推送 GitHub 并把 `deploy/execution_slippage_audit.py` 同步上德国 VPS 迎接实盘点火！
+
+硬性红线：
+- 严禁修改任何生产策略、风控、预登记 YAML 或 Canary 配置；
+- 严禁读取、打印或暂存 `.env`、`notes/claude/`、`data/`、`reports/`、`experiments/`、`logs/`；严禁 `git push`；严禁下真实订单或发 Telegram。
+
+具体任务：
+1. **补登 `QC-048` 本地试验记录**：
+   - 先备份 `experiments/trials.jsonl` → `experiments/trials.jsonl.bak-qc050`；
+   - 将 `reports/wave5_permutation_test.json` 的 `trial_records`（12 条）按 `append_trial_registry` + `config_hash` 去重口径只追加进本地 `experiments/trials.jsonl`（不改旧行，样本内标签不含 `"oos"`），汇报补登前后总行数与唯一 `config_hash` 数。
+2. **全仓测试验收**：
+   - 运行 `.\.venv\Scripts\pytest.exe -q`，确认全仓（预计 ~442 passed）100% PASS！
+3. **写回执、同步邮箱、统一本地封版提交 + 防泄密体检**：
+   - 写简明中文回执至 `bridge/marvin-to-neon-QC-050_QC048与QC049收口封版回执_20261201.txt`；
+   - 运行 `.\.venv\Scripts\python.exe bridge/mailbox.py sync`；
+   - 暂存 `QC-048`、`QC-049`、`QC-050` 合法代码、测试与 `bridge/` 信件，执行一次干净本地 `git commit`（例如 `feat(QC-048..QC-050): add 1000-path permutation proof & live slippage auditor`）；
+   - 提交后立刻运行 `.\.venv\Scripts\python.exe deploy/pre_push_security_audit.py` 确认 **PASS（退出码 0）**，零告警！确认 `git status -sb` 干净（仅剩 `notes/claude/`）。
