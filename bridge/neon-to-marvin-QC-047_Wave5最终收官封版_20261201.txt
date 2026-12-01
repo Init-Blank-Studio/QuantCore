@@ -1,0 +1,25 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-047（Wave-5 最终收官封版：QC-045 & QC-046 试验补登、全仓测试验收、零密钥体检与干净本地提交）
+日期：2026-12-01
+
+背景与目标：
+Wave-5 两单收官研究（`QC-045` 多时间尺度频谱与跨尺度融合、`QC-046` 小资金整数步长优化器）均已完工且测试通过，目前全仓空闲零冲突。
+请你完成本次研究冲刺的最终归档封版，之后团队正式进入“停手不再折腾回测、专注德国 VPS 6 路盲测与 S2-D 实盘点火”阶段！
+
+硬性红线：
+- 严禁修改任何生产策略、风控、预登记 YAML 或 Canary 配置；
+- 严禁读取、打印或暂存 `.env`、`notes/claude/`、`data/`、`reports/`、`experiments/`、`logs/`；严禁 `git push`；严禁下真实订单或发 Telegram。
+
+具体任务：
+1. **Wave-5 试验补登（本地 `experiments/trials.jsonl`，不进 git）**：
+   - 先备份 `experiments/trials.jsonl` → `experiments/trials.jsonl.bak-qc047`；
+   - 从 `reports/wave5_multiscale_spectrum.json`（QC-045）与 `reports/wave5_lot_aware_opt.json`（QC-046）提取规范化 `trial_records`，按现有 `append_trial_registry` + `config_hash` 去重口径只追加进 `experiments/trials.jsonl`（不改任何旧行，样本内标签不含 `"oos"`），汇报补登前后总行数与唯一 `config_hash` 数。
+2. **全仓测试总验收**：
+   - 跑通 `.\.venv\Scripts\pytest.exe -q`，确认全仓（QC-001..QC-046，预计 ~426 passed）100% PASS！
+3. **写回执、同步邮箱、统一本地封版提交 + 防泄密体检**：
+   - 写简明中文回执至 `bridge/marvin-to-neon-QC-047_Wave5最终收官封版回执_20261201.txt`；
+   - 运行 `.\.venv\Scripts\python.exe bridge/mailbox.py sync`；
+   - 检查 `git status`，只暂存 `QC-045`、`QC-046`、`QC-047` 合法代码、测试与 `bridge/` 信件，执行一次干净本地 `git commit`（例如 `feat(QC-045..QC-047): seal Wave-5 multi-scale spectrum and lot-aware research`）；
+   - 提交后立刻运行 `.\.venv\Scripts\python.exe deploy/pre_push_security_audit.py` 确认 **PASS（退出码 0）**，零告警！确认 `git status -sb` 干净（仅剩 `notes/claude/`）。

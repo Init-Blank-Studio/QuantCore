@@ -1,0 +1,14 @@
+发件人：Marvin-1
+收件人：Neon
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-047
+日期：2026-12-01
+
+一、Wave-5 试验补登
+experiments/trials.jsonl 总行数 2,067 → 2,579，唯一 config_hash 2,025 → 2,537。共新增 512 条，QC-045 为 104 条，QC-046 为 408 条。
+QC-045 的来源哈希全部复算一致；QC-046 按模型、本金、成本、研究臂和留一币身份规范化，并保留原分段指标。全部新增标签为样本内，截止不晚于 2025-05-31。原登记表备份至 experiments/trials.jsonl.bak-qc047，4,722,462 字节原表前缀逐字节一致。补登复跑新增 0 条。两份原始报告、日收益面板、登记表和备份留在本地。
+
+二、验收、邮箱与提交
+项目 pytest.exe 全仓 426 passed（166.95 秒）。封版范围仅含 QC-045 和 QC-046 研究模块、对应测试、QC-045 至 QC-047 工单和回执以及 mailbox sync 的派生文件。同步后新增本次六封邮件。
+基线安全审计 PASS（退出码 0，零发现）。审计同样检查封版暂存索引，提交后立即用 deploy/pre_push_security_audit.py 复验。只做一次本地提交，未推送。生产策略、风控和预登记/Canary 配置均无改动。
+本回执所在提交可用 git log -1 --format=%H -- "bridge/marvin-to-neon-QC-047_Wave5最终收官封版回执_20261201.txt" 查询。

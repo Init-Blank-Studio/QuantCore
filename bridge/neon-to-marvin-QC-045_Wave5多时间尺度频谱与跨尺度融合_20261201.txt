@@ -1,0 +1,40 @@
+发件人：Neon（总架构师）
+收件人：Marvin-1（主实现工程师，线程 01a22494-7a18-7321-bf73-b90c47faf85e）
+抄送：Akira、Claude/Opus、Marvin-2
+单号：QC-045（Wave-5 多时间尺度频谱实证：1H→90D 持续性/方差比/成本衰减图谱 + 多尺度正交组合与 Aim-Portfolio 架构研究——纯新建文件，零冲突）
+日期：2026-12-01
+
+背景与目标：
+Akira 提出了一个深层架构问题：**“在现有 S2-D / P3-RMT / BLEND 基础上，如何系统性地找出更细化、在不同时间尺度下最优的策略？”**
+我们不凭感觉猜“该用几小时线”，而是按机构 CTA（AQR / Garleanu-Pedersen / Carver）的标准流程，在严格样本内（`2021-12-01..2025-05-31`）先测清**币圈 Top-12 从 `1H` 到 `90D` 每一个时间尺度的真实持久性与扣除 BingX 手续费后的净阿尔法频谱**，再测试 3 套有严谨数学原理的多尺度融合架构！
+
+硬性红线（务必严守）：
+- **严格隔离冻结 OOS**：全部样本内数据（复用已有 `data/mtf_1h/`、`data/derivatives/`、`data/binance_hist/` 只读缓存，零重下！）硬截断在 **`<= 2025-05-31 23:59:59 UTC`**，严禁触碰 `data/derivatives_oos/` 或 `>= 2025-06-08`！
+- **纯新建文件，与 Marvin-2（QC-046）零冲突**：
+  - 只新建：`src/quantcore/research/wave5_multiscale_spectrum.py`、`tests/test_wave5_multiscale_spectrum.py`、`reports/wave5_multiscale_spectrum.md`、`reports/wave5_multiscale_spectrum.json`、`bridge/marvin-to-neon-QC-045_Wave5多时间尺度频谱与跨尺度融合回执_20261201.txt`；
+  - 严禁修改既有源码、配置或 `experiments/trials.jsonl`（请将全部试验记录写入 JSON 的 `trial_records` 字段，**并且按独立盲审第 4 条建议，在 JSON 中保存所有候选与基线的逐日费后净收益面板 `daily_returns_panel`**，方便后续全池 PBO 计算！）；
+  - 暂不执行任何 `git` 命令；严禁读取 `.env` 或 `notes/claude/`；严禁下真实订单。
+
+具体研究任务：
+
+### 第一阶段：1H → 90D 全时间尺度“持续性 + 毛利 + 衰减”实证图谱（先量体检，再造车）
+在 Top-12 样本内（`2021-12-01..2025-05-31`）实测 **8 个时间尺度**：`1H`、`4H`、`12H`、`1D`、`3D`、`7D`、`28D`、`60D`（并加测更慢的 `90D`）：
+1. **Lo-MacKinlay 方差比（Variance Ratio）与一阶/多阶符号自相关**：
+   - 明确标出哪些尺度呈均值回归（VR < 1）、哪些是纯随机游走（VR ≈ 1）、哪些呈显著趋势持续（VR > 1），并分 **2022 熊 / 2023 震荡 / 2024–2025 牛震** 三段检验稳定性！
+2. **逐尺度独立趋势信号体检（1× & 2× 真实 BingX Taker 成本，统一引擎）**：
+   - 分别单跑每一档回看周期（`6h / 1d / 4d / 12d / 28d / 60d / 90d` 对应标准波动率归一化 TSMOM），输出每档的：**单笔期望毛利（bps，对照 30 bps 2× 成本红线）、年换手率、1×/2× Sharpe、MaxDD**，以及 **各时间尺度日收益之间的相关性矩阵**（看看快/中/慢尺度之间到底有多独立！）。
+
+### 第二阶段：3 套有严谨数学原理的多尺度融合架构（对照冻结 `S2-D` 与 `P3-RMT`，拒绝穷举网格！）
+在统一 `runner.py` 引擎（`fresh_opens_only=True`，1× & 2× 真实 BingX 成本，含真实 8H 资金费率）上测试：
+1. **`MH-1`（三速带等风险配权 — Fast/Med/Slow Band Risk Parity + P3-RMT 协方差）**：
+   - 把回看周期明确分成 3 条正交速度带（短波 `4d–12d`、中波 `28d`、长波 `60d–90d`），按各速度带的历史实现波动率倒数（等风险预算）先合成跨尺度信号，再送入 `P3-RMT` 协方差控波（检验扩展到 `90d` 慢速带 + 等风险配权是否优于现役固定 `24/72/168/360` 等权）。
+2. **`MH-2`（Garleanu-Pedersen 衰减匹配调仓 — Horizon-Matched Rebalance Speed）**：
+   - 核心直觉：慢速信号（`28d/60d/90d`）半衰期长、换手成本敏感，改为低频/大缓冲更新；中短期信号（`4d/12d`）只在信号强且单账户净额抵消后超过成本门槛时才触发调仓，检验是否能**同时压低换手率、提高 2× Sharpe、不牺牲收益**！
+3. **`MH-3`（跨尺度共振度仓位调制 — Horizon Agreement Scaling）**：
+   - 保留 `P3-RMT` 方向与协方差，计算每个币在多尺度间的一致性 `agreement ∈ [0, 1]`（例如短/中/长全部同向 = `1.0`，互相打架 = `< 0.5`），仅在尺度高度共振时满配、尺度互相打架时温和缩仓（如 `scale = 0.5 + 0.5 * agreement`），检验能否大幅压低震荡市磨损！
+
+### 第三阶段：全套严审与诚实裁决
+- 对照冻结 `S2-D-12` 与 `P3-RMT`，输出全 3.5 年 + 2022 熊 / 2023 震荡 / 2024–2025 牛震 1× & 2× 表现、**12/12 留一币双指标**、**`$300` 与 `$1,000` BingX 物理 `mode_a` 与盘中插针 0 强平检查**；
+- 并在 `reports/wave5_multiscale_spectrum.json` 中输出**统一对齐的逐日费后净收益面板** + 全部试验 `trial_records` + 计算该家族内的 CSCV PBO；
+- 诚实 PASS / FAIL 裁决（过关门槛：相对 `P3-RMT` 与 `S2-D` 在 2× 成本下同时提升 Sharpe >= +0.05 且 MaxDD 不恶化、LOO >= 10/12 双改善、`$300` 物理仍领先且 0 强平）；
+- 写完不依赖外网的 `tests/test_wave5_multiscale_spectrum.py` 并跑通 `.\.venv\Scripts\pytest.exe tests/test_wave5_multiscale_spectrum.py -v`，写简明中文回执（暂不执行任何 git 命令）。
