@@ -24,6 +24,7 @@ from quantcore.execution.simulated import SimulatedBroker
 from quantcore.ops.state_db import StateDB
 from quantcore.data.live_oi_feed import fetch_live_oi
 from quantcore.strategies.tsmom_cov_oi_blend import BLEND_START, BLEND_TIER, blend_code_fingerprint
+from quantcore.strategies.tsmom_cov_rmt import RMT_TIER, rmt_code_fingerprint
 from quantcore.research.tier_comparison import S2D_TIER, build_paper_tier_specs, tier_configuration
 
 
@@ -161,13 +162,17 @@ def check_bingx_account_readonly(env_path: Path = Path(".env")) -> dict[str, Any
 
 
 BAR = pd.Timedelta(hours=4)
+RMT_START = pd.Timestamp("2026-12-01T16:00:00+00:00")
+RMT_REGISTRATION_PATH = Path("configs/paper_preregistration_s2d_rmt.yaml")
 DEFAULT_REGISTRATION_PATHS = (
     Path("configs/paper_preregistration.yaml"),
     Path("configs/paper_preregistration_tsmom.yaml"),
     Path("configs/paper_preregistration_s2d.yaml"),
     Path("configs/paper_preregistration_blend8515.yaml"),
+    RMT_REGISTRATION_PATH,
 )
 PAPER_TIERS = ("tier3a_balanced_ls_swap", "tier1_conservative_top4_spot")
+_FULL_WARMUP_TIERS = {S2D_TIER, BLEND_TIER, RMT_TIER}
 
 
 @dataclass
@@ -188,13 +193,19 @@ def _paper_plan(universe_path: Path, registration_path: Path) -> _PaperPlan:
     declared = registered["tiers"]
     if not isinstance(declared, dict) or not declared:
         raise ValueError("The preregistration must declare at least one paper tier")
-    allowed = {*PAPER_TIERS, "tsmom_multispeed", S2D_TIER, BLEND_TIER}
+    allowed = {*PAPER_TIERS, "tsmom_multispeed", *_FULL_WARMUP_TIERS}
     if BLEND_TIER in declared and (
         start != BLEND_START or registered.get("registered_start_utc") != start.isoformat()
         or registered.get("tier_id") != BLEND_TIER or registered.get("run_id") != f"paper_{BLEND_TIER}"
         or registered.get("strategy_code_sha256") != blend_code_fingerprint()
     ):
         raise ValueError("BLEND-85-15 code or preregistration drift")
+    if RMT_TIER in declared and (
+        set(declared) != {RMT_TIER} or start != RMT_START or registered.get("registered_start_utc") != start.isoformat()
+        or registered.get("tier_id") != RMT_TIER or registered.get("run_id") != f"paper_{RMT_TIER}"
+        or registered.get("strategy_code_sha256") != rmt_code_fingerprint()
+    ):
+        raise ValueError("P3 RMT code or preregistration drift")
     specs = {
         spec["id"]: spec for spec in build_paper_tier_specs(
             universe["top4_spot"], universe["top12_spot"], universe["top12_swap"],
@@ -218,7 +229,7 @@ def _advance_paper(db, spec, prices, rates, start, latest, data_path):
     run_id = f"paper_{spec['id']}"
     first_bar, watermark = db.paper_bar_range(run_id)
     is_blend = spec["id"] == BLEND_TIER
-    first_checked = first_bar if spec["id"] in {S2D_TIER, BLEND_TIER} else watermark
+    first_checked = first_bar if spec["id"] in _FULL_WARMUP_TIERS else watermark
     if first_checked and pd.Timestamp(first_checked) < start:
         raise ValueError(f"{run_id} already contains bars before the preregistered start")
     next_bar = pd.Timestamp(watermark) + BAR if watermark else start
@@ -238,7 +249,7 @@ def _advance_paper(db, spec, prices, rates, start, latest, data_path):
         batch = fetch_live_oi(spec["symbols"], latest, data_path)
         strategy.prepare_forward(spec["symbols"], batch, data_path, run_id, anchor=start)
     for timestamp in pd.date_range(next_bar, latest, freq=BAR):
-        if spec["id"] in {S2D_TIER, BLEND_TIER}:
+        if spec["id"] in _FULL_WARMUP_TIERS:
             window = pd.date_range(end=timestamp, periods=history_bars, freq=BAR)
             missing = [symbol for symbol in spec["symbols"] if not window.isin(prices[symbol].index).all()]
         else:

@@ -117,7 +117,7 @@ def workspace(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["timeout", "one_missing_symbol"])
-def test_all_five_paper_tiers_and_exact_s2d_failover(workspace, tmp_path, monkeypatch, failure):
+def test_all_six_paper_tiers_and_exact_s2d_failover(workspace, tmp_path, monkeypatch, failure):
     candles, fetch, send = workspace
     now = BLEND_START - BAR
     opts = {"db_path": tmp_path / "paper.db", "data_path": tmp_path / "market",
@@ -130,7 +130,7 @@ def test_all_five_paper_tiers_and_exact_s2d_failover(workspace, tmp_path, monkey
     waiting = runner.invoke(cli.app, command)
     assert waiting.exit_code == 0, waiting.exception
     before = json.loads(waiting.output)["tiers"]
-    assert tuple(before) == (*LEGACY, BLEND_TIER)
+    assert tuple(before) == (*LEGACY, BLEND_TIER, live_runner.RMT_TIER)
     assert before[BLEND_TIER]["waiting_for_first_complete_bar"]
     assert before[BLEND_TIER]["bars_processed"] == 0
     fetch.assert_not_called()
@@ -158,7 +158,7 @@ def test_all_five_paper_tiers_and_exact_s2d_failover(workspace, tmp_path, monkey
     assert blend["oi_fallback_active"] is True and blend["oi_fallback_reason"]
     assert all(accounts[name]["bars_processed"] > 0 and "oi_fallback_active" not in accounts[name]
                for name in LEGACY)
-    plans = live_runner._paper_plan(Path("configs/universe.yaml"), live_runner.DEFAULT_REGISTRATION_PATHS[-1])
+    plans = live_runner._paper_plan(Path("configs/universe.yaml"), Path("configs/paper_preregistration_blend8515.yaml"))
     spec = plans.specs[BLEND_TIER]
     history = {symbol: candles.set_index("timestamp") for symbol in spec["symbols"]}
     pure = spec["strategy"].core.compute_targets(history, BLEND_START)

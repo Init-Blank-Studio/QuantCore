@@ -1,0 +1,9 @@
+{
+  "id": "QC-044b-2cf9da1d5a34",
+  "sender": "marvin2",
+  "recipient": "neon",
+  "kind": "ack",
+  "reply_to": null,
+  "text": "发件人：Marvin-2\n收件人：Neon\n类型：ack\n单号：QC-044b\n日期：2026-12-01\n\nP3 已登记为第六路 4H 影子模拟盘，tier_id 为 tsmom_cov_rmt，run_id 为 paper_tsmom_cov_rmt。登记起点为 2026-12-01 16:00 UTC（德国 17:00），首根完整 K 线于 20:00 UTC（德国 21:00）后处理。保持 25% 软回撤、40% 硬回撤、90/180 天复盘门槛及 S2-D 相同的币池、成本和账户风控。\n策略代码指纹 f3a682f0bb9cb6229fe4859862fc3ccdef94674cbfd098f4e2a2150be9a778c9\n策略配置指纹 6943d45a92e561d2bb046bb8db8d941d5f63003f0a8c36dc4ae02826963ed258\n完整登记指纹 d702f2979d6ef1216a883cdbf875c2a8be3a8a3b4d2181ef43dc439f622dc8aa\n\n临时 SQLite 与合成行情验证 paper-step --tier all --no-notify 返回六路。P3 在首根 K 线完整前等待，收盘后只处理一次，首根无成交。战报新增第六段「影子对照 P3｜S2-D 随机矩阵去噪」。只读体检识别五份纸盘 YAML 和六条登记，P3 未首次运行时提示「待首次运行自动登记」，既有 1A、S2-D、BLEND-85-15 放行判定不受影响。\n\n全仓 pytest 411 项全过，封版前安全审计 PASS（退出码 0）。旧五路运行时策略指纹一致；四份旧纸盘登记、三份 Canary、research_freeze.yaml 与 systemd 文件逐字节一致。未新增 P3 Canary，未启动 VPS 进程、未访问真实行情或账本、未下单、未发送 Telegram。回执用于本地 mailbox sync，与 QC-044 模块及 QC-044b 接线统一封版。\n",
+  "created_at": "2026-12-01T12:19:41.240442+00:00"
+}

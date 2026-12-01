@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from quantcore.ops.live_runner import load_dotenv_file
+from quantcore.strategies.tsmom_cov_rmt import RMT_TIER
 
 
 PAPER_TIER_LABELS = {
@@ -21,6 +22,7 @@ PAPER_TIER_LABELS = {
     "tsmom_multispeed": "【新候选 1A｜多速趋势永续】",
     "tsmom_cov_vol_target": "【旗舰候选 S2-D｜协方差多速趋势】",
     "tsmom_cov_oi_blend": "【新升级 BLEND-85-15｜协方差趋势+OI】",
+    RMT_TIER: "【影子对照 P3｜S2-D 随机矩阵去噪】",
 }
 
 

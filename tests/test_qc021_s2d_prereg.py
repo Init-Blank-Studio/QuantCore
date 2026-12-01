@@ -40,7 +40,7 @@ def test_all_tier_fingerprints_and_pinned_covariance_defaults():
     for path in live_runner.DEFAULT_REGISTRATION_PATHS:
         file = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
         declarations.update(file["tiers"])
-    assert tuple(declarations) == (*OLDER, S2D_TIER, BLEND_TIER)
+    assert tuple(declarations) == (*OLDER, S2D_TIER, BLEND_TIER, live_runner.RMT_TIER)
     for name, fingerprint in declarations.items():
         assert configuration_hash(tier_configuration(specs[name])) == fingerprint
 
@@ -101,7 +101,7 @@ def _old_states(path):
         }
 
 
-def test_four_tier_cli_and_s2d_has_no_backfill_with_362_causal_bars(workspace, monkeypatch):
+def test_six_tier_cli_and_s2d_has_no_backfill_with_362_causal_bars(workspace, monkeypatch):
     options, sync, _ = workspace
     now = START + BAR - pd.Timedelta(seconds=1)
     actual = live_runner.run_paper_update
@@ -109,7 +109,7 @@ def test_four_tier_cli_and_s2d_has_no_backfill_with_362_causal_bars(workspace, m
     started = CliRunner().invoke(cli.app, ["paper-step", "--tier", "all"])
     assert started.exit_code == 0, started.output
     before = json.loads(started.output)["tiers"]
-    assert tuple(before) == (*OLDER, S2D_TIER, BLEND_TIER)
+    assert tuple(before) == (*OLDER, S2D_TIER, BLEND_TIER, live_runner.RMT_TIER)
     assert all(before[name]["bars_processed"] > 0 for name in OLDER)
     assert before[S2D_TIER]["waiting_for_first_complete_bar"] and before[S2D_TIER]["bars_processed"] == 0
     assert LABEL in format_paper_alert({"tiers": before})

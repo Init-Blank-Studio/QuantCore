@@ -1,0 +1,18 @@
+tier_id: tsmom_cov_rmt
+run_id: paper_tsmom_cov_rmt
+start_utc: "2026-12-01T16:00:00+00:00"
+registered_start_utc: "2026-12-01T16:00:00+00:00"
+timeframe: "4h"
+strategy_code_sha256: "f3a682f0bb9cb6229fe4859862fc3ccdef94674cbfd098f4e2a2150be9a778c9"
+tiers:
+  tsmom_cov_rmt: "6943d45a92e561d2bb046bb8db8d941d5f63003f0a8c36dc4ae02826963ed258"
+benchmarks:
+  - "btc_buy_and_hold"
+  - "top12_equal_weight"
+stop_criteria:
+  hard_drawdown_permanent_halt_pct: 0.40
+  soft_trailing_drawdown_cooldown_pct: 0.25
+  review_90d_min_sharpe: 0.0
+  review_90d_max_short_leg_drag_pct: 0.15
+  review_180d_min_sharpe: 0.30
+  note: "P3 影子模拟盘。触发硬回撤 40% 自动永久停机。满 90 天若 Sharpe < 0 或空头腿拖累超过初始本金 15%，强制复盘。满 180 天若 Sharpe < 0.30 且同时跑输 BTC BH 与 12 币等权，则停用。"

@@ -1,0 +1,30 @@
+发件人：Neon（总架构师）
+收件人：Marvin-2（平行实现工程师，线程 01a228b5-bddd-72a3-b2ae-7cdff1dd383a）
+抄送：Akira、Claude/Opus、Marvin-1
+单号：QC-044b（将 QC-044 的 P3 协方差去噪策略 tsmom_cov_rmt 正式接入第 6 路纯影子 4H 盲测、同步体检表并本地封版）
+日期：2026-12-01
+
+背景与目标：
+Marvin-1 的 QC-043（P1 NaN 安全修复）已完成提交并已推上德国 VPS，目前全仓空闲零冲突。
+你在 QC-044 交付的 `src/quantcore/strategies/tsmom_cov_rmt.py` 已经以 `0.0` 误差通过 14/14 专项测试（策略指纹 `f3a682f0bb9cb6229fe4859862fc3ccdef94674cbfd098f4e2a2150be9a778c9`）。
+现在请你完成收尾接线，把 **`tsmom_cov_rmt`（P3）** 正式接入为**第 6 路纯影子 4H 盲测模拟盘**（不建 Canary 实盘配置，纯粹在德国 VPS 上与原版 S2-D 做公平的同窗影子盲测！）。
+
+硬性红线（务必严守）：
+- **绝不改动既有 5 路预登记配置与 3 份 Canary 配置及其指纹**：`configs/paper_preregistration.yaml`、`paper_preregistration_tsmom.yaml`、`paper_preregistration_s2d.yaml`、`paper_preregistration_blend8515.yaml`、`live_canary_*.yaml`、`configs/research_freeze.yaml` 全部保持 0 改动、0 指纹漂移！
+- **只做纯影子盲测**：不新增 `live_canary_rmt.yaml`，不修改 `deploy/systemd/` 默认配置；
+- 严禁读取或提交 `.env`、`notes/claude/`、`data/`、`reports/`、`experiments/`、`logs/`；严禁 `git push`；严禁下真实订单或发真实 Telegram。
+
+具体任务：
+1. **新建第 6 路预登记配置 `configs/paper_preregistration_s2d_rmt.yaml`**（结构对齐 `paper_preregistration_s2d.yaml`）：
+   - `tier_id: tsmom_cov_rmt`、`run_id: paper_tsmom_cov_rmt`
+   - `registered_start_utc: "2026-12-01T16:00:00+00:00"`（德国今天 `17:00` 正式起跑，首根完整 4H 收盘今天 `21:00` 德国时间，保证先登记后起跑！）
+   - 写入精确的 `strategy_code_sha256`（即 `rmt_code_fingerprint()`）与配置指纹、以及与其他三路一致的 25% 软回撤 / 40% 硬回撤与 90 天/180 天复盘门槛。
+2. **接线至 6 路模拟盘、战报与只读体检表**：
+   - `src/quantcore/ops/live_runner.py`（及策略工厂/注册处）：支持 `tsmom_cov_rmt`，`qc paper-step --tier all` 自动加载全部 **6 路**；
+   - `src/quantcore/ops/alerts.py`：Telegram 战报干净追加第 6 段 `【影子对照 P3｜S2-D 随机矩阵去噪】`；
+   - `deploy/vps_health_report.py`：自动展示全部 6 路盲测行并核验新的第 5 份纸盘 YAML 与第 6 条 SQLite 登记（确保对现有 `1A / S2-D / BLEND-85-15` 的 `READY / WAIT / BLOCKED` 放行判定保持完全准确，且当线上数据库尚未跑出第 6 条登记的过渡瞬间不会误把 S2-D 判成 BLOCKED——提示“待首次运行自动登记”或首次 `paper-step` 自动写入登记即可，同步更新 `tests/test_vps_health_report.py`！）。
+3. **测试、全仓验收与本地封版提交**：
+   - 新建 `tests/test_qc044b_rmt_shadow_paper.py`（全离线：验证 6 路 CLI `paper-step --tier all --no-notify` 临时库干跑、`tsmom_cov_rmt` 在 `16:00 UTC` 前正确等待、旧 5 路指纹 0 漂移、Telegram 6 段格式正确）；
+   - 跑全仓 `.\.venv\Scripts\pytest.exe -q`，必须 **100% 全过**；
+   - 写入回执 `bridge/marvin2-to-neon-QC-044b_P3影子第6路接入与封版回执_20261201.txt`，运行 `.\.venv\Scripts\python.exe bridge/mailbox.py sync`；
+   - 暂存 `QC-044` + `QC-044b` 全部合法改动，做一次干净本地 `git commit`（例如 `feat(QC-044): register P3 tsmom_cov_rmt as 6th shadow forward-paper tier`），并跑 `.\.venv\Scripts\python.exe deploy/pre_push_security_audit.py` 确认 **PASS（退出码 0）**！严禁 `git push`。

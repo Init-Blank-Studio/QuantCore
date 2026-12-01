@@ -28,6 +28,7 @@ from quantcore.ops.live_canary import _load_plan
 from quantcore.ops.live_runner import _paper_plan
 from quantcore.research.tier_comparison import S2D_TIER, tier_configuration
 from quantcore.strategies.tsmom_cov_oi_blend import BLEND_TIER
+from quantcore.strategies.tsmom_cov_rmt import RMT_TIER
 import yaml
 
 
@@ -49,6 +50,9 @@ PAPER = {
     "paper_preregistration_blend8515.yaml": (
         "b732091a96c72b0060ea7ec9645ddec932720f1b1b08f622e523c32d1a200252", (BLEND_TIER,),
     ),
+    "paper_preregistration_s2d_rmt.yaml": (
+        "d702f2979d6ef1216a883cdbf875c2a8be3a8a3b4d2181ef43dc439f622dc8aa", (RMT_TIER,),
+    ),
 }
 CANARY = {
     "1A": ("tsmom_multispeed", "live_canary_tsmom.yaml",
@@ -62,6 +66,7 @@ LABELS = {
     "tier3a_balanced_ls_swap": "Tier 3A",
     "tier1_conservative_top4_spot": "Tier 1",
     **{tier: label for label, (tier, _, _) in CANARY.items()},
+    RMT_TIER: "P3（影子）",
 }
 FAULTS = (OSError, sqlite3.Error, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError, StopIteration, yaml.YAMLError)
 REPORT_LIMIT = 2_000_000
@@ -429,6 +434,11 @@ def health_report(root, db=DEFAULT_PAPER, canary_db=None, *, target="1A", as_of=
                   for tier, label in LABELS.items()},
         "canary": None,
     }
+    # A paper-only shadow's registration is audited separately from Canary readiness.
+    shadow_config_fault = "config_drift:paper_preregistration_s2d_rmt.yaml"
+    if shadow_config_fault in faults:
+        faults.remove(shadow_config_fault)
+        report["paper"][RMT_TIER]["faults"].append(shadow_config_fault)
     waits = []
     paper_path = None
     try:
@@ -441,18 +451,24 @@ def health_report(root, db=DEFAULT_PAPER, canary_db=None, *, target="1A", as_of=
                 observed = saved.get(run_id)
                 state = ("MISSING" if run_id not in saved else "MATCH" if observed == plan.fingerprint else "DRIFT")
                 report["paper_registrations"][tier] = {"status": state, "expected": plan.fingerprint}
-                if state == "DRIFT":
-                    faults.append("registration_drift:" + tier)
                 try:
                     score = paper_score(conn, tier, plan, paper_path, report_text, as_of)
                 except FAULTS:
                     score = report["paper"][tier]
                     score["faults"].append("paper_ledger_unreadable")
-                if state == "MISSING":
-                    if score["bars_completed"]:
-                        faults.append("registration_missing_with_history:" + tier)
+                registration_faults = score["faults"] if tier == RMT_TIER else faults
+                if state == "DRIFT":
+                    registration_faults.append("registration_drift:" + tier)
+                elif state == "MISSING":
+                    if score["bars_completed"] or (tier == RMT_TIER and score.get("latest_close_utc")):
+                        registration_faults.append("registration_missing_with_history:" + tier)
                     else:
                         score["waits"].append("paper_registration_pending")
+                        if tier == RMT_TIER and score.get("explicit_candle_block_utc") is None:
+                            score["missing_or_stalled_candles"] = False
+                            score["overdue_bars"] = 0
+                            if "missing_or_stalled_candles" in score["faults"]:
+                                score["faults"].remove("missing_or_stalled_candles")
                 report["paper"][tier] = score
             unknown_registrations = set(saved).difference(f"paper_{tier}" for tier in LABELS)
             if unknown_registrations:
@@ -540,8 +556,8 @@ def render(report):
         f"GO_LIVE_READINESS: {report['GO_LIVE_READINESS']}   候选 {report['target']}",
         f"体检时间 {report['as_of_utc']}   急停开关 {'启用' if report['kill_switch_active'] else '未启用'}",
         "",
-        "| 路线 | 4H 根数 | 最新收盘 UTC | 净值 USD | 累计% | 最大回撤% | 成交 | 资金费实测/估算 | K线缺失/停机 |",
-        "|---|---:|---|---:|---:|---:|---:|---|---|",
+        "| 路线 | 登记 | 4H 根数 | 最新收盘 UTC | 净值 USD | 累计% | 最大回撤% | 成交 | 资金费实测/估算 | K线缺失/停机 |",
+        "|---|---|---:|---|---:|---:|---:|---:|---|---|",
     ]
     for row in report["paper"].values():
         v = row.get
@@ -550,9 +566,13 @@ def render(report):
         flags = f"{'缺失/停更' if availability else '齐全'}/{('停机' if stop else '正常')}"
         if availability is None:
             flags = "待核验"
+        registration = report["paper_registrations"].get(row["tier_id"], {}).get("status")
+        registration = {"MATCH": "匹配", "MISSING": "未登记", "DRIFT": "指纹异常"}.get(registration, "待核验")
+        if row["tier_id"] == RMT_TIER and "paper_registration_pending" in row["waits"]:
+            registration = "待首次运行自动登记"
         funding = f"{_cell(v('funding_observed_settlements'))}/{_cell(v('funding_estimated_settlements'))}"
         lines.append(
-            f"| {row['label']} | {_cell(v('bars_completed'))} | {_cell(v('latest_close_utc'))} | "
+            f"| {row['label']} | {registration} | {_cell(v('bars_completed'))} | {_cell(v('latest_close_utc'))} | "
             f"{_cell(v('equity_usd'), 2)} | {_cell(v('total_return_pct'), 2)} | "
             f"{_cell(v('max_drawdown_pct'), 2)} | {_cell(v('closed_fills'))} | {funding} | {flags} |",
         )
@@ -568,7 +588,8 @@ def render(report):
                      f"永久停机 {'有' if canary['permanent_halt'] or canary['live_permanent_halt'] else '无'}。")
     matched = sum(r["ok"] for r in report["configurations"].values())
     registered = sum(r["status"] == "MATCH" for r in report["paper_registrations"].values())
-    lines.append(f"配置指纹匹配 {matched}/7，数据库登记匹配 {registered}/5。")
+    lines.append(f"配置指纹匹配 {matched}/{len(PAPER) + len(CANARY)}，数据库登记匹配 {registered}/{len(LABELS)}。")
+    lines.extend("- P3（影子）" + describe(code) for code in report["paper"][RMT_TIER]["faults"])
     lines.extend("- " + describe(code) for code in (*report["faults"], *report["waits"]))
     return "\n".join(lines)
 

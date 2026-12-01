@@ -84,7 +84,7 @@ def snapshot_files(root):
     return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
-def test_ready_scores_all_five_and_formats_only_allowlisted_values(workspace, capsys, monkeypatch):
+def test_ready_scores_all_six_and_formats_only_allowlisted_values(workspace, capsys, monkeypatch):
     root, paper, _ = workspace
     last = health.floor_4h(AS_OF) - health.BAR
     with closing(sqlite3.connect(paper)) as conn, conn:
@@ -102,7 +102,7 @@ def test_ready_scores_all_five_and_formats_only_allowlisted_values(workspace, ca
     result = health.health_report(root, as_of=AS_OF)
     assert result["GO_LIVE_READINESS"] == "READY"
     assert result["target"] == "1A"
-    assert len(result["paper"]) == 5 and len(result["configurations"]) == 7
+    assert len(result["paper"]) == 6 and len(result["configurations"]) == 8
     assert all(c["ok"] and c["strategy_sha256"] for c in result["configurations"].values())
     assert all(r["status"] == "MATCH" for r in result["paper_registrations"].values())
     row = result["paper"]["tsmom_multispeed"]
@@ -117,7 +117,38 @@ def test_ready_scores_all_five_and_formats_only_allowlisted_values(workspace, ca
     assert payload["GO_LIVE_READINESS"] == "READY"
     assert "GO_LIVE_READINESS: READY" in health.render(payload)
     assert "资金费实测/估算" in health.render(payload)
+    assert "数据库登记匹配 6/6" in health.render(payload)
+    assert "P3（影子）" in health.render(payload)
     assert snapshot_files(root) == before
+
+
+@pytest.mark.parametrize("target", ["1A", "S2-D", "BLEND-85-15"])
+def test_shadow_first_registration_is_independent_of_existing_canary_gate(workspace, target):
+    root, paper, _ = workspace
+    run_id = f"paper_{health.RMT_TIER}"
+    with closing(sqlite3.connect(paper)) as conn, conn:
+        for table in ("paper_registration", "processed_bars", "snapshots", "engine_state"):
+            conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))
+    before = snapshot_files(root)
+    report = health.health_report(root, target=target, as_of=AS_OF)
+    assert report["GO_LIVE_READINESS"] == "READY"
+    assert report["paper_registrations"][health.RMT_TIER]["status"] == "MISSING"
+    assert report["paper"][health.RMT_TIER]["faults"] == []
+    assert "P3（影子） | 待首次运行自动登记" in health.render(report)
+    assert snapshot_files(root) == before
+
+
+def test_shadow_registration_drift_is_visible_without_granting_a_canary(workspace):
+    root, paper, _ = workspace
+    with closing(sqlite3.connect(paper)) as conn, conn:
+        conn.execute("UPDATE paper_registration SET fingerprint = 'bad' WHERE run_id = ?",
+                     (f"paper_{health.RMT_TIER}",))
+    report = health.health_report(root, target="S2-D", as_of=AS_OF)
+    assert report["GO_LIVE_READINESS"] == "READY"
+    assert report["paper_registrations"][health.RMT_TIER]["status"] == "DRIFT"
+    assert f"registration_drift:{health.RMT_TIER}" in report["paper"][health.RMT_TIER]["faults"]
+    with pytest.raises(ValueError, match="registered Canary"):
+        health.health_report(root, target=health.RMT_TIER, as_of=AS_OF)
 
 
 def test_seventeen_bars_wait_and_alternate_route_uses_its_own_dry_run(tmp_path):
