@@ -21,8 +21,11 @@ def bingx_error_summary(exc: Exception) -> dict[str, Any]:
     return summary
 
 
-def sync_bingx_time(exchange: Any) -> None:
+def sync_bingx_time(exchange: Any) -> int:
     offset = exchange.load_time_difference()
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        raise ValueError("Invalid BingX server time offset")
     # CCXT BingX signs with nonce(), which currently ignores options["timeDifference"].
     # Apply the offset once against the local clock, even if CCXT adds native support.
     exchange.nonce = lambda: exchange.milliseconds() - offset
+    return offset

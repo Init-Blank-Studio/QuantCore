@@ -14,7 +14,7 @@ import pytest
 from quantcore.core.ledger import PortfolioLedger
 from quantcore.core.types import OrderIntent, OrderSide, VenueCostConfig, make_client_order_id
 from quantcore.execution.base import ReconciliationError
-from quantcore.execution.bingx_broker import BingXBroker
+from quantcore.execution.bingx_broker import AmbiguousVenueOrder, BingXBroker
 from quantcore.execution.bingx_time import sync_bingx_time
 from quantcore.ops.state_db import StateDB
 
@@ -80,7 +80,7 @@ class FakeBingXExchange:
         out = []
         for sym, qty in self.positions.items():
             if abs(qty) > 1e-12:
-                out.append({"symbol": sym, "contracts": abs(qty), "side": "long" if qty > 0 else "short"})
+                out.append({"symbol": sym, "contracts": abs(qty), "side": "long" if qty > 0 else "short", "unrealizedPnl": 0})
         return out
 
 
@@ -113,7 +113,9 @@ def test_bingx_broker_syncs_before_first_private_request(monkeypatch, caplog, fa
     exchange.load_time_difference.assert_not_called()
 
     live = BingXBroker(**kwargs, live=True, confirm_live=True, api_key="synthetic-key", api_secret="synthetic-secret")
-    assert factory.call_args.args[0]["options"] == {"defaultType": "swap", "adjustForTimeDifference": True}
+    assert factory.call_args.args[0]["options"] == {
+        "defaultType": "swap", "adjustForTimeDifference": True, "maxRetriesOnFailure": 0,
+    }
     assert live.reconcile(PortfolioLedger(1000), {}).ok
     assert exchange.method_calls[:3] == [call.load_time_difference(), call.fetch_balance(), call.fetch_positions()]
     assert live.reconcile(PortfolioLedger(1000), {}).ok
@@ -155,7 +157,7 @@ def test_bingx_broker_defaults_to_dry_run_and_recovers_crash_without_duplicate_o
     )
 
     fake.fail_after_fill = True
-    with pytest.raises(ConnectionError):
+    with pytest.raises(AmbiguousVenueOrder):
         live_broker.submit_order(intent, ledger, execution_price=100.0)
     assert len(fake.created_orders) == 1
 

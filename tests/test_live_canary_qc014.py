@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from quantcore.core.ledger import PortfolioLedger
 from quantcore.core.types import OrderIntent, OrderSide, Position, VenueCostConfig
 from quantcore.execution.base import ReconciliationError
-from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
+from quantcore.execution.bingx_broker import AmbiguousVenueOrder, BingXBroker, PendingVenueOrder
 from quantcore.ops import cli, live_canary as canary
 from quantcore.ops.alerts import format_live_canary_alert
 from quantcore.ops.state_db import StateDB
@@ -179,7 +179,7 @@ def test_pending_order_resolves_from_history_and_unknown_pending_never_resends(a
     ledger = PortfolioLedger(250)
     order = intent(SOL, 0.2)
     venue.fail_after_fill = True
-    with pytest.raises(ConnectionError):
+    with pytest.raises(AmbiguousVenueOrder):
         broker.submit_order(order, ledger, 100)
     venue.visible_orders = False
     with pytest.raises(PendingVenueOrder):
@@ -278,7 +278,7 @@ def test_interrupted_live_bar_recovers_fill_without_retransmission(workspace):
     venue, db_path, options = workspace
     seed(db_path)
     venue.fail_after_fill = True
-    with pytest.raises(ConnectionError):
+    with pytest.raises(AmbiguousVenueOrder):
         canary.run_live_canary_step(**options, feed=Mock())
     recovered = canary.run_live_canary_step(**options, feed=Mock())
     assert recovered["recovered_interrupted_batch"] and recovered["bars_processed"] == 0

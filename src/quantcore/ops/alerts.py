@@ -306,8 +306,17 @@ def format_live_canary_alert(summary: dict[str, Any], *, include_report_clock: b
     lines = [" · ".join(part for part in (title, name, time_line) if part)]
     if include_report_clock:
         lines.append(f"🕒 {report_clock}")
-    if summary.get("error_type"):
-        lines.append(f"❌ Canary 失败（{summary['error_type']}）")
+    if error := summary.get("error_type"):
+        lines.append(f"❌ Canary 失败（{error}）")
+        hints = {
+            "AmbiguousVenueOrder": "⚠️ 下单结果待核验，已阻断后续订单。",
+            "PendingVenueOrder": "⚠️ 未确认在途订单，已阻断后续订单。",
+            "ReconciliationMismatchError": "🔎 对账：失败。账本与交易所不一致，已阻断后续订单。",
+            "CanaryClockError": "⚠️ 交易所时钟校验失败，跳过本轮。",
+            "CanaryMarketDataError": "⚠️ 已闭合 4H 行情或资金费缺失或无效，跳过本轮。",
+        }
+        if hint := hints.get(error):
+            lines.append(hint)
     elif "equity_usd" in summary:
         lines.extend([
             f"{_movement(summary)} {_equity_line(summary)}",

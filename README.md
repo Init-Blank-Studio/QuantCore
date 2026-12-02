@@ -13,19 +13,23 @@ Unified Backtest, Forward Paper & Canary Live Quantitative Trading System built 
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Project milestones, live launch checklist, and post-launch roadmap |
 | [deploy/VPS_DEPLOY_GUIDE_ZH.md](deploy/VPS_DEPLOY_GUIDE_ZH.md) | 24/7 German Hetzner Ubuntu VPS setup, `systemd` timers, and Windows-to-VPS state migration |
 | [docs/CANARY_GO_LIVE_RUNBOOK.md](docs/CANARY_GO_LIVE_RUNBOOK.md) | Canary live launch safety checklist, preflight verification, and emergency flatten procedures |
-| [bridge/INDEX.md](bridge/INDEX.md) | Chronological multi-agent architecture, implementation, and independent review trail (`QC-001`..`QC-025a`) |
+| [bridge/INDEX.md](bridge/INDEX.md) | Chronological architecture, implementation, and independent review trail through QC-053 |
 | [configs/research_freeze.yaml](configs/research_freeze.yaml) | Frozen research split boundary and OOS disclosure |
 
 ---
 
 ## Active Strategy & Paper/Canary Stack
 
-Four 4H forward-paper tiers run continuously in parallel under pre-registered config fingerprints (UTC `:05`), with Canary live execution explicitly isolated to VPS (`:07`, `--no-live` by default):
+Six forward-paper accounts run after each 4H UTC close at `:05` under pre-registered configuration fingerprints. The VPS Canary runs at `:07` in rehearsal mode by default (`--no-live`).
 
 1. **`tsmom_multispeed` (1A — Default Canary Config)**: Multi-speed time-series momentum (`24/72/168/360` 4H bars) across Top-12 BingX USDT perpetuals (`configs/paper_preregistration_tsmom.yaml`, `configs/live_canary_tsmom.yaml`).
 2. **`tsmom_cov_vol_target` (S2-D — Flagship Candidate, Explicit Opt-In)**: 1A signal with 90-bar shrinkage covariance portfolio vol-targeting (`configs/paper_preregistration_s2d.yaml`, `configs/live_canary_s2d.yaml`).
-3. **`tier3a_balanced_ls_swap` (Baseline)**: Legacy 1.2x long/short perpetual benchmark (`configs/paper_preregistration.yaml`).
-4. **`tier1_conservative_top4_spot` (Control)**: Top-4 spot-only control (`configs/paper_preregistration.yaml`).
+3. **`tsmom_cov_oi_blend` (BLEND-85-15)**: S2-D with a 15% open-interest component and automatic fallback to pure S2-D when OI data is unavailable. The optional Canary configuration is rehearsal-only.
+4. **`tsmom_cov_rmt` (P3-RMT Shadow)**: S2-D variant with covariance denoising for shadow paper validation.
+5. **`tier3a_balanced_ls_swap` (Tier 3A Baseline)**: Legacy 1.2x long/short perpetual benchmark (`configs/paper_preregistration.yaml`).
+6. **`tier1_conservative_top4_spot` (Tier 1 Spot Control)**: Top-4 spot-only control (`configs/paper_preregistration.yaml`).
+
+Telegram uses Style C for mobile. Paper highlights S2-D in a full card with one-line summaries for the other five accounts. Paper and Canary show the change since the preceding snapshot, with equity deltas in USD and percent and drawdown deltas in percentage points on full cards. Fills and safety alerts expand when present.
 
 ---
 
@@ -35,7 +39,7 @@ Four 4H forward-paper tiers run continuously in parallel under pre-registered co
 # 1. Run full automated verification suite (zero-lookahead, parity, risk fuses, deploy kit)
 uv run pytest -q
 
-# 2. Process closed 4H UTC bars across all 4 forward-paper tiers
+# 2. Process closed 4H UTC bars across all six forward-paper accounts
 uv run qc paper-step --tier all --no-notify
 
 # 3. Run zero-order Canary preflight check (dry-run by default; default config is 1A)
@@ -50,6 +54,12 @@ uv run --frozen --no-env-file python deploy/export_state.py --out "$env:USERPROF
 # 6. Export SQLite fills to German tax audit CSV / check system status
 uv run qc export-tax
 uv run qc status
+
+# 7. Check six paper accounts and S2-D Canary health from local state
+uv run --frozen --no-env-file python deploy/vps_health_report.py --tier S2-D
+
+# 8. Compare S2-D Canary execution to matched paper fills from local state
+uv run --frozen --no-env-file python deploy/execution_slippage_audit.py --tier S2-D
 ```
 
 ---

@@ -37,6 +37,7 @@ def test_read_only_account_report_uses_mock_clients(monkeypatch):
         for symbol in ("BTC/USDT", "ETH/USDT", "SOL/USDT")
     }
     swap.has = {}
+    swap.load_time_difference.return_value = 0
     swap.fetch_balance.return_value = {"total": {"USDT": 120.0, "BTC": 0}}
     swap.fetch_positions.return_value = [
         {"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 2, "notional": 120.0},

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -157,29 +158,31 @@ class StateDB:
             self.conn.commit()
 
     def record_fill(self, fill: Fill, *, commit: bool = True) -> None:
-        self.conn.execute(
-            """
-            INSERT OR REPLACE INTO fills
-            (client_order_id, venue_order_id, timestamp, symbol, side, qty, decision_price,
-             fill_price, fee_usd, realized_pnl_usd, implementation_shortfall_bps, reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                fill.client_order_id,
-                fill.venue_order_id,
-                fill.timestamp.isoformat(),
-                fill.symbol,
-                fill.side.value,
-                fill.qty,
-                fill.decision_price,
-                fill.fill_price,
-                fill.fee_usd,
-                fill.realized_pnl_usd,
-                fill.implementation_shortfall_bps,
-                fill.reason,
-            ),
-        )
-        self.update_order_status(fill.client_order_id, OrderStatus.FILLED, fill.venue_order_id, commit=commit)
+        # Keep fill and order status atomic even if the second write raises.
+        with self.conn if commit else nullcontext():
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO fills
+                (client_order_id, venue_order_id, timestamp, symbol, side, qty, decision_price,
+                 fill_price, fee_usd, realized_pnl_usd, implementation_shortfall_bps, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    fill.client_order_id,
+                    fill.venue_order_id,
+                    fill.timestamp.isoformat(),
+                    fill.symbol,
+                    fill.side.value,
+                    fill.qty,
+                    fill.decision_price,
+                    fill.fill_price,
+                    fill.fee_usd,
+                    fill.realized_pnl_usd,
+                    fill.implementation_shortfall_bps,
+                    fill.reason,
+                ),
+            )
+            self.update_order_status(fill.client_order_id, OrderStatus.FILLED, fill.venue_order_id, commit=False)
 
     def record_snapshot(self, run_id: str, snap: PortfolioSnapshot) -> None:
         self.conn.execute(

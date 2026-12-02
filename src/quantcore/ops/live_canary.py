@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -155,13 +157,17 @@ def _broker(config, spec, db, is_live, injected):
     )
 
 
-def _preflight(config, broker, symbols, *, cold=False, emergency=False, prices=None):
+def _preflight(config, broker, symbols, *, cold=False, emergency=False, local_now=None, bar_close=None):
     return broker.preflight_live_account(
         symbols, min_capital_usd=config.min_capital_usd,
         max_capital_usd=config.max_capital_usd, require_withdrawals_disabled=config.require_withdrawals_disabled,
-        require_flat=cold, configure_modes=not emergency, cold=cold, prices=prices,
+        require_flat=cold, configure_modes=not emergency, cold=cold, local_now=local_now, bar_close=bar_close,
         floor_usd=config.per_symbol_min_floor_usd, buffer=config.venue_min_buffer,
     )
+
+
+class CanaryMarketDataError(ReconciliationError):
+    """A complete, usable closed 4H market data window is unavailable."""
 
 
 def _closed_bar(store, feed, symbols, latest, history_bars):
@@ -171,17 +177,28 @@ def _closed_bar(store, feed, symbols, latest, history_bars):
     for symbol in symbols:
         feed.sync_ohlcv(symbol, "4h", start_utc=earliest.isoformat(), repair_from_utc=earliest)
         frame = store.load_ohlcv("bingx", symbol, "4h")
-        timestamps = pd.to_datetime(frame["timestamp"], utc=True)
-        prices = frame.assign(timestamp=timestamps).set_index("timestamp").reindex(grid)
-        if prices[["open", "close"]].isna().any().any():
-            raise ReconciliationError(f"Missing closed 4H candle or required warmup for {symbol}")
+        columns = ["open", "high", "low", "close", "volume"]
+        if not {"timestamp", *columns}.issubset(frame):
+            raise CanaryMarketDataError(f"Missing 4H candle fields for {symbol}")
+        timestamps = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
+        rows = frame.assign(timestamp=timestamps).set_index("timestamp").loc[lambda data: data.index.isin(grid)]
+        if rows.index.has_duplicates or len(rows) != len(grid):
+            raise CanaryMarketDataError(f"Missing or duplicate closed 4H candle for {symbol}")
+        prices = rows.reindex(grid)
+        prices[columns] = prices[columns].apply(pd.to_numeric, errors="coerce")
+        values = prices[columns].to_numpy(dtype=float, na_value=np.nan)
+        if not np.isfinite(values).all() or (values[:, :4] <= 0).any() or (values[:, 4] < 0).any():
+            raise CanaryMarketDataError(f"Invalid closed 4H candle values for {symbol}")
         opens[symbol], closes[symbol] = float(prices.at[latest, "open"]), float(prices.at[latest, "close"])
         history[symbol] = prices
         rates = store.load_funding("bingx", symbol)
         if rates is not None:
             matched = rates.loc[pd.to_datetime(rates["timestamp"], utc=True) == latest, "funding_rate"]
             if not matched.empty:
-                funding[symbol] = float(matched.iloc[-1])
+                rate = pd.to_numeric(matched.iloc[-1], errors="coerce")
+                if pd.isna(rate) or not math.isfinite(rate):
+                    raise CanaryMarketDataError(f"Invalid funding rate for {symbol}")
+                funding[symbol] = float(rate)
     return opens, closes, history, funding
 
 
@@ -223,12 +240,13 @@ class CanaryJournal:
         ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def begin(self, payload, *, engine=None):
+    def begin(self, payload, *, engine=None, initial_ledger=None):
         with self.db.conn:
             if engine is not None:
                 self.db.save_engine_state(
                     run_id=self.run_id, updated_utc=pd.Timestamp(payload["timestamp"]).to_pydatetime(),
-                    ledger_state=engine.ledger.to_state_dict(), risk_state=engine.risk_manager.to_state_dict(),
+                    ledger_state=initial_ledger if initial_ledger is not None else engine.ledger.to_state_dict(),
+                    risk_state=engine.risk_manager.to_state_dict(),
                     pending_targets=engine.pending_targets, commit=False,
                 )
             self.db.conn.execute("INSERT INTO canary_inflight VALUES (?, ?)", (self.run_id, json.dumps(payload)))
@@ -323,7 +341,7 @@ def _reconcile(config, broker, ledger, prices, **kwargs):
 
 
 def _guard_open_orders(broker):
-    if not broker.dry_run and broker.exchange.fetch_open_orders():
+    if not broker.dry_run and broker.open_orders():
         raise ReconciliationError("BingX still has open orders; resolve them before starting a Canary batch")
 
 
@@ -546,20 +564,15 @@ def run_live_canary_step(
             broker = _broker(config, spec, db, is_live, broker)
             symbols = spec["symbols"]
             saved = db.load_engine_state(broker.run_id)
-            checked = _preflight(config, broker, symbols, cold=saved is None)
+            checked = _preflight(
+                config, broker, symbols, cold=saved is None, local_now=now, bar_close=latest + BAR,
+            )
             if preflight_only:
                 return {**checked, "timestamp_utc": now.isoformat(), "bars_processed": 0, "new_fills": []}
             initial = (saved["ledger"]["initial_cash_usd"] if saved is not None
                        else checked.get("venue_equity_usd", 250.0))
             engine = _engine(config, spec, db, broker, initial)
             journal = CanaryJournal(db, broker.run_id)
-            if saved is None:
-                db.save_engine_state(
-                    run_id=broker.run_id, updated_utc=now.to_pydatetime(),
-                    ledger_state=engine.ledger.to_state_dict(), risk_state=engine.risk_manager.to_state_dict(),
-                    pending_targets={},
-                )
-
             if payload := journal.read():
                 resume_symbols = set(symbols) | engine.ledger.positions.keys() | checked.get("venue_positions", {}).keys()
                 resume_marks = broker.quote_marks(sorted(resume_symbols)) if is_live else payload["closes"]
@@ -601,6 +614,7 @@ def run_live_canary_step(
                 account = broker.live_account(opens)
                 if account[0] < config.min_capital_usd:
                     return _flatten_below_floor(config, engine, journal, broker, now, account, opens)
+            cold_ledger = engine.ledger.to_state_dict() if saved is None else None
             cash_before = engine.ledger.cash_usd
             if is_live:
                 reconciliation = _reconcile(
@@ -622,7 +636,7 @@ def run_live_canary_step(
                     "funding_prices": opens, "funding": rates if latest == latest.floor("8h") else {},
                     "cash_adjustment": cash_adjustment,
                     "estimated_funding_symbols": sorted(set(opens) - observed.keys()),
-                })
+                }, engine=engine if cold_ledger is not None else None, initial_ledger=cold_ledger)
                 _execute_closed_bar(
                     engine, broker, latest, opens, closes, history, observed, minimums,
                     cap_usd=config.max_capital_usd if cap_active else None, prepare_signal=is_live and saved is not None,
