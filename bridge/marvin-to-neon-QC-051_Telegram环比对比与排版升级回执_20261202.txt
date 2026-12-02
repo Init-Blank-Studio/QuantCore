@@ -1,0 +1,55 @@
+# QC-051 回执 · Telegram 风格 C
+
+实现提交：1cb1acd6762986e246a23d3287a491125d537c6d
+
+## 交付与验证
+- Paper 六路：S2-D 完整卡片，其余五路按 P3 / BLEND / 1A / 主策略 / 纯现货固定顺序呈现。新成交或安全告警出现时底栏展开。
+- Canary：同一 Telegram 发送入口，演练与实盘前缀区分。显示对账差异、拒绝或取消的订单、资金熔断及停机信息。磁盘报告保留 VPS 体检所读的完整时间戳和生效容差。
+- 环比使用现有 snapshots 表中同一账户严格早于当前 bar 的最近快照。回撤以小数存储，差值乘以 100 后显示 pp。跳过标记为未更新；缺口跨过一根以上时注明实际间隔。
+- 全仓 pytest -q：453 passed in 178.17s (0:02:58)；退出码 0。
+- deploy/pre_push_security_audit.py：PASS，0 findings；退出码 0。
+- 配置目录 git diff 为零；已在临时目录独立复算 8/8 份配置指纹及 6/6 路 Paper 冻结策略指纹。
+- 邮箱本地同步；本地封版。验证使用临时账本及合成行情/成交，没有发出 Telegram、下真实订单或触碰真实账本。
+
+## 修改文件
+- src/quantcore/ops/alerts.py
+- src/quantcore/ops/live_canary.py
+- src/quantcore/ops/live_runner.py
+- tests/test_qc051_telegram_deltas.py
+- tests/test_telegram_alerts.py
+- tests/test_live_canary_qc014.py
+- tests/test_qc044b_rmt_shadow_paper.py
+- tests/test_qc021_s2d_prereg.py
+- tests/test_qc033_blend8515_prereg.py
+- tests/test_forward_paper_ops.py
+- tests/test_qc010_ops_and_prereg.py
+- bridge/neon-to-marvin-QC-051_Telegram环比对比与排版升级_20261202.txt
+- bridge/marvin-to-neon-QC-051_Telegram环比对比与排版升级回执_20261202.txt
+- 邮箱衍生文件：bridge/INDEX.md、bridge/MAILBOX_SUMMARY.md、bridge/留言板.txt、QC-051 邮件 JSON。
+
+## 实际渲染输出（合成输入，通过生产格式化器生成）
+
+📊 4H 战报 · 12-02 17:05（德国）
+
+🟢 👑 S2-D（主力）
+   净值：$999.09（累计 -0.09%）
+   较上轮：+$2.72（+0.27%）
+   回撤：0.50%（-0.27pp）
+   持仓：空 TRX · ETH · AVAX · BTC（42%）
+
+── 其余 5 路速览（净值｜较4H前｜回撤）
+🟢 P3     $997.64 ｜ +0.12% ｜ DD 0.38%
+🟢 BLEND  $997.43 ｜ +0.18% ｜ DD 0.43%
+🟢 1A     $986.94 ｜ +0.11% ｜ DD 1.79%
+🟢 主策略  $995.55 ｜ +0.24% ｜ DD 0.80%
+🔴 纯现货  $994.59 ｜ -0.11% ｜ DD 0.55%
+
+⚡ 新成交：无 ｜ 🛡️ 风控：正常
+
+🧪 Canary 演练 · S2-D · 12-02 17:07
+🟢 净值：$249.90（累计 -0.04%）
+   较上轮：+$0.37（+0.15%）
+   回撤：0.22%（-0.15pp）
+   持仓：空 TRX · 空 AVAX
+⚡ 新成交：开空 AVAX @6.5084
+🔎 对账：正常（差额 $0.00）
