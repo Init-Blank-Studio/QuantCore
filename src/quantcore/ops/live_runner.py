@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -320,6 +321,43 @@ def _paper_benchmarks(prices, top12_swap, first, last):
     return btc_returns, top12_returns
 
 
+_EMPTY_SNAPSHOT_DELTAS = dict.fromkeys((
+    "prev_equity_usd", "delta_equity_usd", "delta_return_pct", "prev_drawdown_pct", "delta_drawdown_pp",
+    "previous_snapshot_interval_hours",
+))
+
+
+def _snapshot_deltas(db, run_id, stamp, equity, drawdown):
+    """Compare distinct committed snapshots in this run, using the unrounded equity."""
+    stamp = pd.Timestamp(stamp)
+    label = stamp.isoformat()
+    result = _EMPTY_SNAPSHOT_DELTAS.copy()
+    if db is None or not db.conn.execute(
+        "SELECT 1 FROM snapshots WHERE run_id = ? AND timestamp = ? LIMIT 1", (run_id, label),
+    ).fetchone():
+        return result
+    previous = db.conn.execute(
+        """SELECT timestamp, equity_usd, drawdown_pct FROM snapshots
+           WHERE run_id = ? AND timestamp < ? ORDER BY timestamp DESC, id DESC LIMIT 1""",
+        (run_id, label),
+    ).fetchone()
+    if previous is None:
+        return result
+    prior, prev_equity, prev_drawdown = previous
+    interval = (stamp - pd.Timestamp(prior)).total_seconds() / 3600
+    if interval <= 0 or not all(math.isfinite(value) for value in (equity, drawdown, prev_equity, prev_drawdown)):
+        return result
+    delta_equity = equity - prev_equity
+    return {
+        "prev_equity_usd": prev_equity,
+        "delta_equity_usd": delta_equity,
+        "delta_return_pct": delta_equity / prev_equity * 100 if prev_equity > 0 else None,
+        "prev_drawdown_pct": prev_drawdown,
+        "delta_drawdown_pp": (drawdown - prev_drawdown) * 100,
+        "previous_snapshot_interval_hours": interval,
+    }
+
+
 def _paper_report(db, prices, latest, report_path, updates, plans):
     lines = [
         "# QuantCore 4H Forward Paper",
@@ -360,7 +398,7 @@ def _paper_report(db, prices, latest, report_path, updates, plans):
         if not last_bar or not rows["snapshot"]:
             lines.append("Waiting for the first complete registered bar.")
             continue
-        _, equity, cash, gross, net, drawdown, halted, positions = rows["snapshot"]
+        snapshot_ts, equity, cash, gross, net, drawdown, halted, positions = rows["snapshot"]
         risk = state["risk"]
         start_cash = ledger["initial_cash_usd"]
         quantities = json.loads(positions)
@@ -388,6 +426,7 @@ def _paper_report(db, prices, latest, report_path, updates, plans):
             "gross_exposure": gross, "net_exposure": net, "halted": bool(halted),
             "permanent_halt": bool(risk.get("permanent_halt")),
             "drawdown_pct": drawdown,
+            **_snapshot_deltas(db, run_id, snapshot_ts, equity, drawdown),
             "daily_change_pct": (
                 equity / ledger["day_start_equity_usd"] - 1
                 if ledger.get("day_start_equity_usd", 0) > 0 else None
@@ -524,7 +563,11 @@ def run_paper_update(
             tier: _advance_paper(db, plans[tier].specs[tier], prices, rates, plans[tier].start, latest, data_path)
             for tier in tiers
         }
+        kill_switch_active = Path("KILL_SWITCH").exists()
         for tier, update in updates.items():
+            update.update(
+                _EMPTY_SNAPSHOT_DELTAS, kill_switch_active=kill_switch_active, notification_utc=now.isoformat(),
+            )
             update["registered_start_utc"] = plans[tier].start.isoformat()
             update["funding_refresh_failures"] = {
                 symbol: funding_failures[symbol] for symbol in plans[tier].specs[tier]["symbols"]
@@ -539,6 +582,9 @@ def run_paper_update(
             updates[tier].update(snapshots.get(tier, {}))
         if tier_id != "all":
             return updates[tier_id]
-        return {"tiers": updates, "latest_complete_close_utc": (latest + BAR).isoformat()}
+        return {
+            "tiers": updates, "latest_complete_close_utc": (latest + BAR).isoformat(),
+            "kill_switch_active": kill_switch_active, "notification_utc": now.isoformat(),
+        }
     finally:
         db.close()

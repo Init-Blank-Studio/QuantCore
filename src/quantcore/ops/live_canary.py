@@ -23,6 +23,7 @@ from quantcore.data.store import ParquetStore
 from quantcore.engine.runner import PortfolioEngine
 from quantcore.execution.base import ReconciliationError, ReconciliationReport
 from quantcore.execution.bingx_broker import BingXBroker, PendingVenueOrder
+from quantcore.ops.live_runner import _EMPTY_SNAPSHOT_DELTAS, _snapshot_deltas
 from quantcore.ops.state_db import StateDB
 from quantcore.risk.manager import RiskManager
 from quantcore.data.live_oi_feed import fetch_live_oi
@@ -378,19 +379,43 @@ def _paper_gap(path, db, run_id, latest, *, paper_run=PAPER_RUN):
     }
 
 
-def _summary(config, broker, engine, prices, stamp, processed, fills, reconciliation=None, **extra):
+def _summary(
+    config, broker, engine, prices, stamp, processed, fills, reconciliation=None,
+    *, report_time=None, order_timestamp=None, **extra,
+):
     equity = engine.ledger.equity(prices)
     initial = engine.ledger.initial_cash_usd
     peak = max(engine.ledger.peak_equity_usd, equity)
+    drawdown = 1 - equity / peak
+    db = engine.state_db
+    deltas = _snapshot_deltas(db, broker.run_id, stamp, equity, drawdown) if processed else _EMPTY_SNAPSHOT_DELTAS
+    skipped = []
+    if db is not None:
+        order_stamp = (order_timestamp if order_timestamp is not None else stamp).isoformat()
+        skipped = [symbol for (symbol,) in db.conn.execute(
+            """SELECT symbol FROM orders WHERE run_id = ? AND timestamp = ?
+               AND status IN ('rejected', 'canceled') ORDER BY symbol, client_order_id""",
+            (broker.run_id, order_stamp),
+        )]
+    positions = [
+        {"symbol": symbol, "qty": position.qty}
+        for symbol, position in sorted(
+            engine.ledger.positions.items(), key=lambda row: (-abs(row[1].qty * prices.get(row[0], 0)), row[0]),
+        )
+        if position.qty
+    ]
     return {
-        "run_id": broker.run_id, "dry_run": broker.dry_run, "timestamp_utc": stamp.isoformat(),
+        "run_id": broker.run_id, "tier_id": config.tier_id, "dry_run": broker.dry_run, "timestamp_utc": stamp.isoformat(),
+        "notification_utc": (report_time if report_time is not None else stamp).isoformat(),
         "bars_processed": processed, "equity_usd": equity, "total_return_pct": 100 * (equity / initial - 1),
-        "drawdown_pct": 1 - equity / peak,
+        "drawdown_pct": drawdown,
+        **deltas,
         "halted": engine.risk_manager.halted, "permanent_halt": engine.risk_manager.permanent_halt,
         "halt_reason": engine.risk_manager.halt_reason,
         "kill_switch_active": engine.risk_manager.kill_switch_active(),
-        "positions": [{"symbol": s, "qty": p.qty} for s, p in sorted(engine.ledger.positions.items()) if p.qty],
+        "positions": positions,
         "new_fills": [fill.model_dump(mode="json") for fill in fills],
+        "skipped_orders": skipped,
         "reconciliation": asdict(reconciliation) if reconciliation is not None else None,
         **extra,
     }
@@ -403,7 +428,7 @@ def _write_report(config, summary):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
         intermediate = Path(temp.name)
-        temp.write("# " + format_live_canary_alert(summary) + "\n")
+        temp.write("# " + format_live_canary_alert(summary, include_report_clock=True) + "\n")
     try:
         intermediate.replace(path)
     finally:
@@ -456,7 +481,7 @@ def _flatten_locked(config, engine, journal, broker, marks, now, reason, *, acco
         engine.risk_manager.halt_reason = FLOOR_HALT_REASON
     journal.persist_emergency(engine, stamp)
     summary = _summary(
-        config, broker, engine, marks, now, 0, fills, reconciliation, emergency=True,
+        config, broker, engine, marks, now, 0, fills, reconciliation, emergency=True, order_timestamp=stamp,
         capital_floor_triggered=capital_fuse, capital_cap_active=False, live_vs_paper_gap=None,
         flatten_complete=complete,
     )
@@ -545,7 +570,8 @@ def run_live_canary_step(
                             return _flatten_below_floor(config, engine, journal, broker, now, account, resume_marks)
                     summary = _summary(
                         config, broker, engine, resume_marks, latest, 0, engine.ledger.fills, recovery,
-                        recovered_interrupted_batch=True, live_vs_paper_gap=None,
+                        report_time=now, recovered_interrupted_batch=True, live_vs_paper_gap=None,
+                        order_timestamp=pd.Timestamp(payload["timestamp"]),
                         capital_floor_triggered=bool(payload.get("capital_fuse")),
                     )
                     _write_report(config, summary)
@@ -607,7 +633,7 @@ def run_live_canary_step(
 
             summary = _summary(
                 config, broker, engine, closes, latest, processed, engine.ledger.fills, reconciliation,
-                live_vs_paper_gap=None, capital_cap_active=cap_active, capital_cash_adjustment_usd=cash_adjustment,
+                report_time=now, live_vs_paper_gap=None, capital_cap_active=cap_active, capital_cash_adjustment_usd=cash_adjustment,
                 signal_execution_mode="immediate_post_close" if is_live else "paper_next_open",
                 sizing_equity_cap_usd=config.max_capital_usd if cap_active else None,
                 **oi_status,

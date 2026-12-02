@@ -149,8 +149,8 @@ def test_default_registrations_and_1a_forward_window(tmp_path, monkeypatch):
     assert waiting["registered_start_utc"] == START.isoformat()
     sync.assert_not_called()
     alert = format_paper_alert(waiting)
-    assert "【新候选 1A｜多速趋势永续】" in alert
-    assert "等待首根完整 4H K 线" in alert
+    assert "1A" in alert
+    assert "等待首根 4H" in alert
     assert "Waiting for the first complete registered bar" in report_path.read_text(encoding="utf-8")
 
     first = live_runner.run_paper_update(**opts, now_utc=START + live_runner.BAR)
@@ -160,7 +160,7 @@ def test_default_registrations_and_1a_forward_window(tmp_path, monkeypatch):
     for request in sync.call_args_list:
         assert pd.Timestamp(request.kwargs["start_utc"]) == START - 362 * live_runner.BAR
     assert first["benchmark_btc_bh_return_pct"] == first["benchmark_top12_ew_return_pct"] == 0.0
-    assert "【新候选 1A｜多速趋势永续】" in format_paper_alert(first)
+    assert "1A" in format_paper_alert(first)
 
     second = live_runner.run_paper_update(**opts, now_utc=START + 2 * live_runner.BAR)
     assert second["bars_processed"] == 1 and second["new_fills"]

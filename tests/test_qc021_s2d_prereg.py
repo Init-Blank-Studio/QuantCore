@@ -27,7 +27,7 @@ START = pd.Timestamp("2026-11-30T00:00:00Z")
 BAR = live_runner.BAR
 CANARY = Path("configs/live_canary_s2d.yaml")
 NEW = Path("configs/paper_preregistration_s2d.yaml")
-LABEL = "【旗舰候选 S2-D｜协方差多速趋势】"
+LABEL = "👑 S2-D（主力）"
 OLDER = ("tier3a_balanced_ls_swap", "tier1_conservative_top4_spot", "tsmom_multispeed")
 
 
@@ -113,7 +113,7 @@ def test_six_tier_cli_and_s2d_has_no_backfill_with_362_causal_bars(workspace, mo
     assert all(before[name]["bars_processed"] > 0 for name in OLDER)
     assert before[S2D_TIER]["waiting_for_first_complete_bar"] and before[S2D_TIER]["bars_processed"] == 0
     assert LABEL in format_paper_alert({"tiers": before})
-    assert "等待首根完整 4H K 线" in format_paper_alert(before[S2D_TIER])
+    assert "等待首根 4H" in format_paper_alert(before[S2D_TIER])
 
     old_state = _old_states(options["db_path"])
     sync.reset_mock()
@@ -199,7 +199,7 @@ def test_canary_cli_config_dry_run_and_double_confirmation(workspace, monkeypatc
     assert output["dry_run"] and output["bars_processed"] == 1
     assert output["run_id"] == "live_canary_tsmom_cov_vol_target_dry_run"
     assert config.db_path.is_file() and config.report_path.is_file()
-    assert "演练战报" in config.report_path.read_text(encoding="utf-8")
+    assert "🧪 Canary 演练 · S2-D" in config.report_path.read_text(encoding="utf-8")
     assert not Path("data/quantcore_live.db").exists() and not options["db_path"].exists()
     venue.create_order.assert_not_called()
     venue.fetch_balance.assert_not_called()

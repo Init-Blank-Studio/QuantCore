@@ -319,8 +319,8 @@ def test_cli_double_confirmation_and_chinese_cards(monkeypatch):
     }
     rehearsal = format_live_canary_alert(card)
     live = format_live_canary_alert({**card, "dry_run": False})
-    assert "演练战报" in rehearsal and "实盘战报" in live
-    assert all(text in live for text in ("UTC", "空 SOL", "对账：通过", "-0.20 bps", "回撤 2.00%"))
+    assert rehearsal.startswith("🧪 Canary 演练") and live.startswith("🔴 Canary 实盘")
+    assert all(text in live for text in ("空 SOL", "对账：正常", "-0.20 bps", "回撤：2.00%（首根）"))
 
 
 def test_preflight_changes_unverified_modes_and_verifies_the_result(adapter):

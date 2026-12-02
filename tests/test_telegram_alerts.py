@@ -103,16 +103,14 @@ def test_paper_alert_shows_chinese_card_with_positions_and_fills():
     }
     card = alerts.format_paper_alert(summary)
     for line in (
-        "📊 QuantCore 4H 模拟盘战报",
-        "🕒 2026-11-29 09:00（德国） / 08:00 UTC",
-        "【主策略｜1.2x 多空永续】",
-        "💰 净值：$999.24（累计 -$0.76 / -0.08%）",
-        "📦 持仓：空 ETH (-14.7%) · 多 BTC (10.0%)",
-        "⚡ 本轮新成交：开空 ETH @1642.4、开多 BTC @100000",
-        "🛡️ 风控：正常（当前回撤 0.08%）",
-        "【对照｜Top-4 纯现货】",
-        "📦 持仓：空仓观望（100% 现金）",
-        "⚡ 本轮无新成交",
+        "📊 4H 战报 · 11-29 09:00（德国）",
+        "⚪ 主策略",
+        "   净值：$999.24（累计 -0.08%）",
+        "   持仓：多 BTC · 空 ETH",
+        "⚪ 纯现货  $1,000.00 ｜ 首根 ｜ DD 0.00%",
+        "  • 主策略：开空 ETH @1642.40",
+        "  • 主策略：开多 BTC @100000.00",
+        "🛡️ 风控：正常",
     ):
         assert line in card.splitlines()
 
@@ -121,7 +119,7 @@ def test_paper_alert_shows_chinese_card_with_positions_and_fills():
 def test_paper_alert_halt_states(flag):
     summary = {"tier_id": "custom", flag: True}
     soft = alerts.format_paper_alert(summary)
-    assert "custom" in soft.splitlines()
+    assert "⚪ custom" in soft.splitlines()
     assert "⚠️ 熔断冷却中" in soft
     hard = alerts.format_paper_alert({**summary, "permanent_halt": True})
     assert "🛑 硬回撤永久停机" in hard
@@ -133,7 +131,7 @@ def test_paper_alert_falls_back_to_utc_without_tzdata(monkeypatch):
     monkeypatch.setattr(alerts, "ZoneInfo", zone)
     card = alerts.format_paper_alert({"last_processed_close_utc": "2026-11-29T08:00:00+00:00"})
     zone.assert_called_once_with("Europe/Berlin")
-    assert "🕒 2026-11-29 08:00 UTC" in card.splitlines()
+    assert "📊 4H 战报 · 11-29 08:00 UTC" in card.splitlines()
     assert "德国" not in card
 
 
@@ -145,7 +143,7 @@ def test_paper_alert_distinguishes_closing_from_opening():
             {"symbol": "ETH/USDT:USDT", "side": "buy", "qty": 0.25, "fill_price": 1600.0},
         ],
     })
-    assert "⚡ 本轮新成交：开空 ETH @1642.4、平空 ETH @1600" in card
+    assert "  • Paper：开空 ETH @1642.40\n  • Paper：平空 ETH @1600.00" in card
 
 
 @pytest.mark.parametrize(

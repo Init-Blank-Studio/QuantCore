@@ -140,7 +140,7 @@ def test_forward_paper_backfills_in_order_is_idempotent_and_never_places_order(t
     assert second.output.count('"bars_processed": 3') == 2
     send.assert_called_once()
     alert = send.call_args.args[0]
-    assert all(label in alert for label in ("【主策略｜1.2x 多空永续】", "【对照｜Top-4 纯现货】"))
+    assert all(label in alert for label in ("主策略", "纯现货"))
     for tier in live_runner.PAPER_TIERS:
         account = updates[0]["tiers"][tier]
         assert account["initial_equity_usd"] == 1000

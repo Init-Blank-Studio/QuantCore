@@ -4,6 +4,7 @@ import logging
 import math
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from threading import get_ident
 from typing import Any
@@ -17,12 +18,12 @@ from quantcore.strategies.tsmom_cov_rmt import RMT_TIER
 
 
 PAPER_TIER_LABELS = {
-    "tier3a_balanced_ls_swap": "【主策略｜1.2x 多空永续】",
-    "tier1_conservative_top4_spot": "【对照｜Top-4 纯现货】",
-    "tsmom_multispeed": "【新候选 1A｜多速趋势永续】",
-    "tsmom_cov_vol_target": "【旗舰候选 S2-D｜协方差多速趋势】",
-    "tsmom_cov_oi_blend": "【新升级 BLEND-85-15｜协方差趋势+OI】",
-    RMT_TIER: "【影子对照 P3｜S2-D 随机矩阵去噪】",
+    "tsmom_cov_vol_target": "S2-D",
+    RMT_TIER: "P3",
+    "tsmom_cov_oi_blend": "BLEND",
+    "tsmom_multispeed": "1A",
+    "tier3a_balanced_ls_swap": "主策略",
+    "tier1_conservative_top4_spot": "纯现货",
 }
 
 
@@ -80,11 +81,18 @@ def _short_symbol(symbol: str) -> str:
     return symbol.removesuffix("/USDT:USDT").removesuffix("/USDT")
 
 
-def _format_fills(account: dict[str, Any]) -> str:
-    # Walk back from closing quantities to distinguish opening, reducing, and reversing.
-    quantities = {position["symbol"]: position["qty"] for position in account.get("positions", ())}
+def _format_fills(account: dict[str, Any]) -> list[str]:
+    fills = account.get("new_fills", ())
+    if "positions" not in account:
+        return [
+            f"{'买' if fill['side'].lower() == 'buy' else '卖'} "
+            f"{_short_symbol(fill['symbol'])} ×{fill['qty']:.8g} @{_fill_price(fill['fill_price'])}"
+            for fill in fills
+        ]
+    # Reconstruct each position immediately before and after the fill.
+    quantities = {position["symbol"]: position["qty"] for position in account["positions"]}
     descriptions = []
-    for fill in reversed(account.get("new_fills", ())):
+    for fill in reversed(fills):
         symbol = fill["symbol"]
         buy = fill["side"].lower() == "buy"
         after = quantities.get(symbol, 0.0)
@@ -99,114 +107,238 @@ def _format_fills(account: dict[str, Any]) -> str:
         elif math.isclose(after, 0.0, abs_tol=1e-12):
             action = "平空" if buy else "平多"
         elif (after > 0) == buy:
-            action = "翻多" if buy else "翻空"
+            action = "反手做多" if buy else "反手做空"
         else:
             action = "减空" if buy else "减多"
-        descriptions.append(f"{action} {_short_symbol(symbol)} @{fill['fill_price']:.8g}")
-    return "、".join(reversed(descriptions))
+        descriptions.append(f"{action} {_short_symbol(symbol)} @{_fill_price(fill['fill_price'])}")
+    return descriptions[::-1]
 
 
-def _format_utc_time(timestamp: str | None) -> str:
+def _fill_price(price: float) -> str:
+    whole, _, decimals = format(Decimal(str(price)), "f").partition(".")
+    return f"{whole}.{decimals.rstrip('0').ljust(2, '0')}"
+
+
+def _alert_clock(timestamp: str | None) -> tuple[str, str, str]:
     utc = datetime.fromisoformat(timestamp).astimezone(timezone.utc) if timestamp else datetime.now(timezone.utc)
     try:
         berlin = utc.astimezone(ZoneInfo("Europe/Berlin"))
     except ZoneInfoNotFoundError:
-        time_line = f"{utc:%Y-%m-%d %H:%M} UTC"
-    else:
-        utc_format = "%H:%M" if berlin.date() == utc.date() else "%Y-%m-%d %H:%M"
-        time_line = f"{berlin:%Y-%m-%d %H:%M}（德国） / {utc:{utc_format}} UTC"
-    return time_line
+        return f"{utc:%m-%d %H:%M} UTC", f"{utc:%m-%d %H:%M} UTC", f"{utc:%Y-%m-%d %H:%M} UTC"
+    utc_format = "%H:%M" if berlin.date() == utc.date() else "%Y-%m-%d %H:%M"
+    return (
+        f"{berlin:%m-%d %H:%M}（德国）",
+        f"{berlin:%m-%d %H:%M}",
+        f"{berlin:%Y-%m-%d %H:%M}（德国） / {utc:{utc_format}} UTC",
+    )
+
+
+def _skipped(account: dict[str, Any]) -> bool:
+    return account.get("bars_processed") == 0 or bool(account.get("blocked_at_utc"))
+
+
+def _movement(account: dict[str, Any]) -> str:
+    if _skipped(account) or account.get("delta_equity_usd") is None:
+        return "⚪"
+    usd = account["delta_equity_usd"]
+    pct = account.get("delta_return_pct")
+    if round(abs(usd), 12) > 0.005 or (pct is not None and round(abs(pct), 12) > 0.0005):
+        return "🟢" if usd > 0 else "🔴"
+    return "⚪"
+
+
+def _change(account: dict[str, Any], *, compact: bool = False) -> str:
+    if _skipped(account):
+        return "未更新"
+    usd = account.get("delta_equity_usd")
+    if usd is None:
+        return "首根"
+    pct = account.get("delta_return_pct")
+    percent = f"{round(pct, 2) or 0:+.2f}%" if pct is not None else "—"
+    dollars = f"{'-' if round(usd, 2) < 0 else '+'}${abs(usd):,.2f}"
+    text = percent if compact else f"{dollars}（{percent}）"
+    hours = account.get("previous_snapshot_interval_hours")
+    if hours is not None and hours != 4:
+        text += f" · {hours:g}H"
+    return text
+
+
+def _drawdown_change(account: dict[str, Any]) -> str:
+    if _skipped(account):
+        return "未更新"
+    change = account.get("delta_drawdown_pp")
+    if change is None:
+        return "首根"
+    change = round(change, 12)
+    return "持平" if abs(change) < 0.005 else f"{change:+.2f}pp"
+
+
+def _positions(account: dict[str, Any], *, group: bool) -> str:
+    positions = account.get("positions", ())
+    if not positions:
+        return "空仓"
+    if not group:
+        return " · ".join(
+            f"{'空' if row['qty'] < 0 else '多'} {_short_symbol(row['symbol'])}" for row in positions
+        )
+    sides = {"多": [], "空": []}
+    for row in positions:
+        sides["空" if row["qty"] < 0 else "多"].append(_short_symbol(row["symbol"]))
+    text = " · ".join(f"{side} {' · '.join(symbols)}" for side, symbols in sides.items() if symbols)
+    gross = account.get("gross_exposure")
+    return f"{text}（{gross:.0%}）" if gross is not None else text
+
+
+def _risk_warnings(account: dict[str, Any], *, paper: bool, include_kill: bool = True) -> list[str]:
+    warnings = []
+    if include_kill and account.get("kill_switch_active"):
+        warnings.append("🛑 KILL_SWITCH 已启用")
+    if account.get("permanent_halt"):
+        warnings.append("🛑 硬回撤永久停机" if paper else "🛑 已永久停机，需人工复核")
+    elif account.get("halt_triggered") or account.get("halted"):
+        warnings.append("⚠️ 熔断冷却中")
+    if account.get("blocked_at_utc"):
+        symbols = "、".join(_short_symbol(symbol) for symbol in account.get("missing_symbols", ()))
+        warnings.append(f"⚠️ 缺少 K 线：{symbols}（{account['blocked_at_utc']}）")
+    if failures := account.get("funding_refresh_failures"):
+        symbols = "、".join(_short_symbol(symbol) for symbol in failures)
+        warnings.append(f"⚠️ 资金费刷新失败，使用估算：{symbols}")
+    return warnings
+
+
+def _equity_line(account: dict[str, Any]) -> str:
+    return f"净值：${account['equity_usd']:,.2f}（累计 {account['total_return_pct']:+.2f}%）"
+
+
+def _drawdown_line(account: dict[str, Any]) -> str:
+    return f"回撤：{account['drawdown_pct']:.2%}（{_drawdown_change(account)}）"
 
 
 def format_paper_alert(summary: dict[str, Any]) -> str:
     if summary.get("error_type"):
         return f"❌ QuantCore 模拟盘更新失败（{summary['error_type']}）"
 
-    timestamp = summary.get("latest_complete_close_utc") or summary.get("last_processed_close_utc")
-    time_line = _format_utc_time(timestamp)
-    lines = ["📊 QuantCore 4H 模拟盘战报", f"🕒 {time_line}"]
-
+    timestamp = (
+        summary.get("notification_utc") or summary.get("latest_complete_close_utc")
+        or summary.get("last_processed_close_utc")
+    )
+    time_line, _, _ = _alert_clock(timestamp)
     tiers = summary.get("tiers", {summary.get("tier_id", "Paper"): summary})
-    for tier, account in tiers.items():
-        lines.extend(["", PAPER_TIER_LABELS.get(tier, tier)])
-        if account.get("oi_fallback_active"):
-            lines.append("⚠️ OI降级为纯S2-D")
-        if "equity_usd" in account:
-            pnl = account["total_pnl_usd"]
-            sign = "+" if pnl > 0 else "-" if pnl < 0 else ""
-            lines.append(
-                f"💰 净值：${account['equity_usd']:,.2f}（累计 {sign}${abs(pnl):,.2f} / "
-                f"{account['total_return_pct']:+.2f}%）"
-            )
-            positions = " · ".join(
-                f"{'空' if position['qty'] < 0 else '多'} {_short_symbol(position['symbol'])} "
-                f"({position['weight']:.1%})"
-                for position in account.get("positions", ())
-            )
-            lines.append(f"📦 持仓：{positions or '空仓观望（100% 现金）'}")
+    order = [tier for tier in PAPER_TIER_LABELS if tier in tiers]
+    order.extend(tier for tier in tiers if tier not in PAPER_TIER_LABELS)
+    lines = [f"📊 4H 战报 · {time_line}"]
+    if order:
+        tier, *others = order
+        primary = tiers[tier]
+        name = PAPER_TIER_LABELS.get(tier, tier)
+        if name == "S2-D":
+            name = "👑 S2-D（主力）"
+        fallback = " ⚠️OI降级" if primary.get("oi_fallback_active") else ""
+        lines.extend(["", f"{_movement(primary)} {name}{fallback}"])
+        if "equity_usd" in primary:
+            lines.extend([
+                f"   {_equity_line(primary)}",
+                f"   较上轮：{_change(primary)}",
+                f"   {_drawdown_line(primary)}",
+                f"   持仓：{_positions(primary, group=True)}",
+            ])
         else:
-            lines.append("等待首根完整 4H K 线")
-        fills = _format_fills(account)
-        lines.append(f"⚡ 本轮新成交：{fills}" if fills else "⚡ 本轮无新成交")
-        if account.get("permanent_halt"):
-            lines.append("🛑 硬回撤永久停机")
-        elif account.get("halt_triggered") or account.get("halted"):
-            lines.append("⚠️ 熔断冷却中")
-        elif "drawdown_pct" in account:
-            lines.append(f"🛡️ 风控：正常（当前回撤 {account['drawdown_pct']:.2%}）")
-        if account.get("blocked_at_utc"):
-            symbols = "、".join(_short_symbol(symbol) for symbol in account.get("missing_symbols", ()))
-            lines.append(f"⚠️ 缺少 K 线：{symbols}（{account['blocked_at_utc']}）")
+            lines.append("   等待首根 4H")
+        if others:
+            lines.extend(["", f"── 其余 {len(others)} 路速览（净值｜较4H前｜回撤）"])
+        for tier in others:
+            account = tiers[tier]
+            name = PAPER_TIER_LABELS.get(tier, tier)
+            fallback = " ⚠️OI降级" if account.get("oi_fallback_active") else ""
+            if "equity_usd" in account:
+                equity = account["equity_usd"]
+                change = _change(account, compact=True)
+                drawdown = account["drawdown_pct"]
+                label = name.ljust(7) if name in {"P3", "BLEND", "1A"} else f"{name}  "
+                lines.append(f"{_movement(account)} {label}${equity:,.2f} ｜ {change} ｜ DD {drawdown:.2%}{fallback}")
+            else:
+                lines.append(f"⚪ {name}  等待首根 4H{fallback}")
+
+    fills = []
+    warnings = []
+    shared_kill = bool(summary.get("kill_switch_active")) and "tiers" in summary
+    if shared_kill:
+        warnings.append("  • 🛑 KILL_SWITCH 已启用")
+    for tier in order:
+        account = tiers[tier]
+        name = PAPER_TIER_LABELS.get(tier, tier)
+        fills.extend(f"  • {name}：{fill}" for fill in _format_fills(account))
+        warnings.extend(
+            f"  • {name}：{warning}" for warning in _risk_warnings(account, paper=True, include_kill=not shared_kill)
+        )
+    lines.append("")
+    if not fills and not warnings:
+        lines.append("⚡ 新成交：无 ｜ 🛡️ 风控：正常")
+    else:
+        lines.extend(["⚡ 新成交：" if fills else "⚡ 新成交：无", *fills])
+        lines.extend(["🛡️ 风控：" if warnings else "🛡️ 风控：正常", *warnings])
     return "\n".join(lines)
 
 
-def format_live_canary_alert(summary: dict[str, Any]) -> str:
-    title = "🧪 QuantCore Canary 演练战报" if summary.get("dry_run", True) else "🚀 QuantCore Canary 实盘战报"
-    lines = [title, f"🕒 {_format_utc_time(summary.get('timestamp_utc'))}"]
+def _reconciliation_lines(reconciliation: dict[str, Any] | None, *, show_tolerance: bool) -> list[str]:
+    if reconciliation is None:
+        return ["🔎 对账：无本轮结果"]
+    status = "正常" if reconciliation["ok"] else "失败"
+    diff = reconciliation.get("diff_usd")
+    tolerance = reconciliation.get("effective_tolerance_usd")
+    if diff is not None:
+        detail = f"差额 ${diff:.2f}"
+        if tolerance is not None and (show_tolerance or not reconciliation["ok"] or round(diff, 2) != 0):
+            detail += f" / 容差 ${tolerance:.2f}"
+        status += f"（{detail}）"
+    lines = [f"🔎 对账：{status}"]
+    if mismatches := reconciliation.get("mismatched_positions"):
+        symbols = "、".join(_short_symbol(symbol) for symbol in mismatches)
+        lines.append(f"⚠️ 仓位不一致：{symbols}")
+    return lines
+
+
+def format_live_canary_alert(summary: dict[str, Any], *, include_report_clock: bool = False) -> str:
+    title = "🧪 Canary 演练" if summary.get("dry_run", True) else "🔴 Canary 实盘"
+    tier = summary.get("tier_id")
+    name = PAPER_TIER_LABELS.get(tier, tier)
+    _, time_line, report_clock = _alert_clock(summary.get("notification_utc") or summary.get("timestamp_utc"))
+    lines = [" · ".join(part for part in (title, name, time_line) if part)]
+    if include_report_clock:
+        lines.append(f"🕒 {report_clock}")
     if summary.get("error_type"):
         lines.append(f"❌ Canary 失败（{summary['error_type']}）")
-        return "\n".join(lines)
-    if summary.get("oi_fallback_active"):
-        lines.append(f"⚠️ OI降级为纯S2-D（{summary['oi_fallback_reason']}）")
-    if "equity_usd" in summary:
-        lines.append(
-            f"💰 净值：${summary['equity_usd']:,.2f} · 累计 {summary['total_return_pct']:+.2f}% "
-            f"· 回撤 {summary['drawdown_pct']:.2%}"
-        )
-    positions = " · ".join(
-        f"{'空' if row['qty'] < 0 else '多'} {_short_symbol(row['symbol'])} ({abs(row['qty']):.8g})"
-        for row in summary.get("positions", ())
-    )
-    lines.append(f"📦 持仓：{positions or '空仓'}")
-    fills = _format_fills(summary)
-    lines.append(f"⚡ 本轮新成交：{fills}" if fills else "⚡ 本轮无新成交")
-    reconciliation = summary.get("reconciliation")
-    if reconciliation is not None:
-        status = "正常" if reconciliation["ok"] else "失败"
-        tolerance = reconciliation.get("effective_tolerance_usd")
-        if tolerance is not None and reconciliation.get("diff_usd") is not None:
-            status += f"（差额 ${reconciliation['diff_usd']:.2f} / 容差 ${tolerance:.2f}）"
-        elif reconciliation["ok"]:
-            status = "通过"
-        lines.append(f"🔎 对账：{status}")
-    else:
-        lines.append("🔎 对账：无本轮结果")
-    gap = summary.get("live_vs_paper_gap")
-    if gap is not None:
+    elif "equity_usd" in summary:
+        lines.extend([
+            f"{_movement(summary)} {_equity_line(summary)}",
+            f"   较上轮：{_change(summary)}",
+            f"   {_drawdown_line(summary)}",
+            f"   持仓：{_positions(summary, group=False)}",
+        ])
+    if not summary.get("error_type") or "new_fills" in summary:
+        fills = _format_fills(summary)
+        if len(fills) <= 1:
+            lines.append(f"⚡ 新成交：{fills[0] if fills else '无'}")
+        else:
+            lines.extend(["⚡ 新成交：", *(f"  • {fill}" for fill in fills)])
+    if not summary.get("error_type") or summary.get("reconciliation") is not None:
+        lines.extend(_reconciliation_lines(summary.get("reconciliation"), show_tolerance=include_report_clock))
+    if gap := summary.get("live_vs_paper_gap"):
         shortfall = gap["avg_shortfall_gap_bps"]
         bps = f"{shortfall:+.2f} bps" if shortfall is not None else "滑点差暂无数据"
         lines.append(f"📐 实盘 vs 纸盘：收益 {gap['return_gap_pp']:+.2f} 个百分点 · {bps}")
-    else:
-        lines.append("📐 实盘 vs 纸盘：暂无同期数据")
+    if summary.get("oi_fallback_active"):
+        lines.append("⚠️ OI降级为纯S2-D")
+    if skipped := summary.get("skipped_orders"):
+        symbols = "、".join(_short_symbol(symbol) for symbol in dict.fromkeys(skipped))
+        lines.append(f"⚠️ 订单拒绝或取消：{len(skipped)} 笔（{symbols}）")
     if summary.get("capital_floor_triggered"):
-        lines.append("🛑 资金下限触发，已永久停机。"+
-                     (" 仍有仓位待平。" if summary.get("flatten_complete") is False else ""))
+        lines.append("🛑 资金下限触发，已永久停机。")
     if summary.get("capital_cap_active"):
-        lines.append(f"⚠️ 资金上限启用，按 {summary.get('sizing_equity_cap_usd', 350):.2f} USD 本金规模限仓")
-    if summary.get("permanent_halt"):
-        lines.append("🛑 已停机，需人工复核")
-    elif summary.get("kill_switch_active") or summary.get("halted"):
-        lines.append("⚠️ 熔断已触发")
+        lines.append(f"⚠️ 资金上限启用，按 {summary['sizing_equity_cap_usd']:.2f} USD 本金规模限仓")
+    if summary.get("recovered_interrupted_batch"):
+        lines.append("⚠️ 已恢复中断批次，请复核")
     if summary.get("flatten_complete") is False:
         lines.append("⚠️ 仍有剩余仓位")
+    lines.extend(_risk_warnings(summary, paper=False))
     return "\n".join(lines)

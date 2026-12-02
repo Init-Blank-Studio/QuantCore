@@ -30,8 +30,8 @@ from quantcore.strategies.tsmom_cov_oi_blend import (
 
 ROOT = Path(__file__).resolve().parents[1]
 CANARY = Path("configs/live_canary_blend8515.yaml")
-LABEL = "【新升级 BLEND-85-15｜协方差趋势+OI】"
-WARNING = "⚠️ OI降级为纯S2-D"
+LABEL = "BLEND"
+WARNING = "⚠️OI降级"
 LEGACY = (*live_runner.PAPER_TIERS, "tsmom_multispeed", S2D_TIER)
 
 

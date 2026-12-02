@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from quantcore.analytics.metrics import configuration_hash
 from quantcore.data.live_oi_feed import OIBatch
 from quantcore.ops import cli, live_canary, live_runner
-from quantcore.ops.alerts import PAPER_TIER_LABELS, format_paper_alert
+from quantcore.ops.alerts import format_paper_alert
 from quantcore.ops.state_db import StateDB
 from quantcore.research.tier_comparison import S2D_TIER, tier_configuration
 from quantcore.strategies.tsmom_cov_oi_blend import BLEND_TIER
@@ -32,7 +32,6 @@ LEGACY = {
     S2D_TIER: "ea1432c6ce4d22cb86de11cec5b9f1814287af03f1449554f42caf5ece4d9816",
     BLEND_TIER: "7b1d08d8c9fce4f8f58e7c5727f0085f8506dc4beff166f11eda88dbf4296620",
 }
-LABEL = "【影子对照 P3｜S2-D 随机矩阵去噪】"
 
 
 @pytest.fixture
@@ -79,10 +78,11 @@ def test_six_tier_cli_waits_until_p3_first_bar_closes(offline, monkeypatch):
     assert first["tiers"][RMT_TIER]["bars_processed"] == 0
     assert first["tiers"][RMT_TIER]["waiting_for_first_complete_bar"]
     alert = format_paper_alert(first)
-    assert [line for line in alert.splitlines() if line.startswith("【")] == [
-        PAPER_TIER_LABELS[t] for t in (*LEGACY, RMT_TIER)
+    assert "👑 S2-D（主力）" in alert
+    assert "⚪ P3  等待首根 4H" in alert
+    assert [line.split()[1] for line in alert.splitlines() if line.startswith(("⚪ ", "🟢 ", "🔴 "))][1:] == [
+        "P3", "BLEND", "1A", "主策略", "纯现货",
     ]
-    assert LABEL + "\n等待首根完整 4H K 线" in alert
     run_id = f"paper_{RMT_TIER}"
     with closing(StateDB(options["db_path"])) as db:
         registered = dict(db.conn.execute("SELECT run_id, fingerprint FROM paper_registration"))
@@ -98,6 +98,8 @@ def test_six_tier_cli_waits_until_p3_first_bar_closes(offline, monkeypatch):
     after = step()["tiers"][RMT_TIER]
     assert after["bars_processed"] == 1 and not after["waiting_for_first_complete_bar"]
     assert after["new_fills"] == []
+    assert after["prev_equity_usd"] is None
+    assert "P3     $1,000.00 ｜ 首根 ｜ DD 0.00%" in format_paper_alert({"tiers": {**first["tiers"], RMT_TIER: after}})
     assert after["last_processed_close_utc"] == now.isoformat()
     with closing(StateDB(options["db_path"])) as db:
         assert db.paper_bar_range(run_id) == (START.isoformat(), START.isoformat())
