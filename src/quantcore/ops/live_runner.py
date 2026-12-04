@@ -72,14 +72,56 @@ def _key_permissions(exchange: Any) -> dict[str, Any] | str:
     if query is None:
         return "unavailable_via_api"
     try:
-        data = query().get("data", {})
+        raw = query()
+        data = (
+            raw.get("data", {})
+            if isinstance(raw, dict) and isinstance(raw.get("data"), dict)
+            else (raw if isinstance(raw, dict) else {})
+        )
         withdrawals = data.get("enableWithdrawals")
-        if not isinstance(withdrawals, bool):
-            return "unavailable_via_api"
-        return {field: data[field] for field in (
-            "enableWithdrawals", "enableReading", "enableFutures",
-            "enableSpotAndMarginTrading", "ipRestrict",
-        ) if isinstance(data.get(field), bool)}
+        if isinstance(withdrawals, bool):
+            return {field: data[field] for field in (
+                "enableWithdrawals", "enableReading", "enableFutures",
+                "enableSpotAndMarginTrading", "ipRestrict",
+            ) if isinstance(data.get(field), bool)}
+        perms = data.get("permissions")
+        if isinstance(perms, list) and perms and all(isinstance(code, int) and not isinstance(code, bool) for code in perms):
+            # Real BingX apiPermissions returns integer codes (2=Read, 3=Perpetual Futures)
+            # without an enableWithdrawals bool. Cross-verify with apiRestrictions using a
+            # strict fail-closed whitelist so any extra permission code is rejected.
+            restrictions_query = getattr(exchange, "account_v1_private_get_account_apirestrictions", None)
+            restrictions_raw = restrictions_query() if restrictions_query is not None else {}
+            rdata = (
+                restrictions_raw.get("data", {})
+                if isinstance(restrictions_raw, dict) and isinstance(restrictions_raw.get("data"), dict)
+                else (restrictions_raw if isinstance(restrictions_raw, dict) else {})
+            )
+            perm_set = set(perms)
+            if (
+                perm_set.issubset({2, 3})
+                and 2 in perm_set
+                and rdata.get("enableReading") is True
+                and rdata.get("permitsUniversalTransfer") is False
+                and rdata.get("enableSpotAndMarginTrading") is False
+                and rdata.get("enableWithdrawals") is not True
+            ):
+                out: dict[str, Any] = {
+                    "enableWithdrawals": False,
+                    "enableReading": True,
+                    "enableFutures": bool(3 in perm_set and rdata.get("enableFutures") is True),
+                    "enableSpotAndMarginTrading": False,
+                    "permitsUniversalTransfer": False,
+                    "permissions": sorted(perm_set),
+                }
+                if isinstance(rdata.get("ipRestrict"), bool):
+                    out["ipRestrict"] = rdata["ipRestrict"]
+                return out
+            return {
+                "enableWithdrawals": True if rdata.get("enableWithdrawals") is True else None,
+                "permissions": sorted(perm_set),
+                "status": "non_whitelisted_permissions",
+            }
+        return "unavailable_via_api"
     except (ccxt.NotSupported, NotImplementedError):
         return "unavailable_via_api"
     except ccxt.BadRequest as exc:

@@ -576,3 +576,37 @@ def test_reconciliation_discloses_effective_tolerance(adapter):
     assert report.effective_tolerance_usd == 3.75
     summary = {"timestamp_utc": NOW.isoformat(), "dry_run": False, "reconciliation": asdict(report)}
     assert "对账：正常（差额 $3.00 / 容差 $3.75）" in format_live_canary_alert(summary)
+
+
+def test_real_bingx_numeric_permissions_whitelist_accepts_read_perp_only_and_rejects_extra():
+    from quantcore.ops.live_runner import _key_permissions
+
+    good = Mock()
+    good.account_v1_private_get_account_apipermissions.return_value = {
+        "permissions": [2, 3], "ipAddresses": ["203.0.113.10"], "note": "canary",
+    }
+    good.account_v1_private_get_account_apirestrictions.return_value = {
+        "ipRestrict": True, "permitsUniversalTransfer": False,
+        "enableReading": True, "enableFutures": True, "enableSpotAndMarginTrading": False,
+    }
+    parsed = _key_permissions(good)
+    assert parsed["enableWithdrawals"] is False
+    assert parsed["enableFutures"] is True
+    assert parsed["permissions"] == [2, 3]
+    assert "apiKey" not in parsed
+
+    bad_extra = Mock()
+    bad_extra.account_v1_private_get_account_apipermissions.return_value = {"permissions": [2, 3, 5]}
+    bad_extra.account_v1_private_get_account_apirestrictions.return_value = {
+        "ipRestrict": True, "permitsUniversalTransfer": False,
+        "enableReading": True, "enableFutures": True, "enableSpotAndMarginTrading": False,
+    }
+    assert _key_permissions(bad_extra)["enableWithdrawals"] is not False
+
+    bad_transfer = Mock()
+    bad_transfer.account_v1_private_get_account_apipermissions.return_value = {"permissions": [2, 3]}
+    bad_transfer.account_v1_private_get_account_apirestrictions.return_value = {
+        "ipRestrict": True, "permitsUniversalTransfer": True,
+        "enableReading": True, "enableFutures": True, "enableSpotAndMarginTrading": False,
+    }
+    assert _key_permissions(bad_transfer)["enableWithdrawals"] is not False
