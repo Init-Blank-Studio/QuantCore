@@ -299,7 +299,7 @@ def _reconciliation_lines(reconciliation: dict[str, Any] | None, *, show_toleran
 
 
 def format_live_canary_alert(summary: dict[str, Any], *, include_report_clock: bool = False) -> str:
-    title = "🧪 Canary 演练" if summary.get("dry_run", True) else "🔴 Canary 实盘"
+    title = "🧪 Canary 演练" if summary.get("dry_run", True) else "📈📈📈 Canary 实盘"
     tier = summary.get("tier_id")
     name = PAPER_TIER_LABELS.get(tier, tier)
     _, time_line, report_clock = _alert_clock(summary.get("notification_utc") or summary.get("timestamp_utc"))

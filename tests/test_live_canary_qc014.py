@@ -319,7 +319,7 @@ def test_cli_double_confirmation_and_chinese_cards(monkeypatch):
     }
     rehearsal = format_live_canary_alert(card)
     live = format_live_canary_alert({**card, "dry_run": False})
-    assert rehearsal.startswith("🧪 Canary 演练") and live.startswith("🔴 Canary 实盘")
+    assert rehearsal.startswith("🧪 Canary 演练") and live.startswith("📈📈📈 Canary 实盘")
     assert all(text in live for text in ("空 SOL", "对账：正常", "-0.20 bps", "回撤：2.00%（首根）"))
 
 

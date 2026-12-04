@@ -200,7 +200,7 @@ def test_canary_live_first_bar_and_alerts(tmp_path):
     )
     assert sample["skipped_orders"] == ["BTC/USDT:USDT"]
     card = format_live_canary_alert(sample, include_report_clock=True)
-    assert card.startswith("🔴 Canary 实盘 · S2-D · 12-02 17:07\n🕒 2026-12-02 17:07（德国） / 16:07 UTC")
+    assert card.startswith("📈📈📈 Canary 实盘 · S2-D · 12-02 17:07\n🕒 2026-12-02 17:07（德国） / 16:07 UTC")
     for line in (
         "⚪ 净值", "较上轮：首根", "回撤：0.22%（首根）", "持仓：空仓", "⚡ 新成交：无",
         "🔎 对账：失败（差额 $3.00 / 容差 $2.00）", "⚠️ 仓位不一致：TRX",
