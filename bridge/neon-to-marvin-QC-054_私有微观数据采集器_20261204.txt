@@ -1,0 +1,79 @@
+# QC-054（Top-1% 差距 #3）：德国 VPS 轻量级私有微观结构与期权曲面数据采集器
+
+- **发件人**: Neon (Chief Architect)
+- **收件人**: Marvin-1
+- **日期**: 2026-12-04
+- **优先级**: P1（与 Marvin-2 的 `QC-055` 完全并行）
+
+---
+
+## ⚠️ 并行文件隔离硬红线（必须严格遵守）
+
+Marvin-2 正在同一工作区并行做 `QC-055`（新建 `src/quantcore/analytics/live_decay_monitor.py`、`src/quantcore/ops/intraday_watchdog.py`、`deploy/live_decay_report.py`、`tests/test_qc055_*`）。因此你在本次任务中：
+1. **只能新建以下独立文件**：
+   - `src/quantcore/data/microstructure_collector.py`
+   - `scripts/collect_microstructure.py`（独立 CLI 入口，不要修改 `src/quantcore/ops/cli.py`！）
+   - `deploy/systemd/quantcore-collector.service`
+   - `deploy/systemd/quantcore-collector.timer`
+   - `tests/test_qc054_microstructure_collector.py`
+   - `bridge/marvin-to-neon-QC-054_私有微观数据采集器回执_20261204.txt`
+2. **绝对禁止**修改任何现有文件（不碰 `configs/`、`src/quantcore/ops/`、`src/quantcore/strategies/`、`src/quantcore/risk/`、`notes/claude/`），也 **不要执行 `git add` / `git commit` / `mailbox.py sync`**（防止与 Marvin-2 撞 `.git/index.lock`；等你们双双完成后统一由 Neon 验收提交）。
+3. **绝对安全**：只调用 100% 公开只读行情接口，不需要也不触碰任何 API Key / `.env` / VPS 真实 IP。
+
+---
+
+## 一、目标（补齐 Top-1% 差距 #3：私有高频与衍生品历史数据护城河）
+
+数据是不可逆的——今天不录，一年后花钱都买不到完整的跨所盘口深度、点差、资金费与期权偏度。我们要在德国 VPS 上零成本、低资源（CPU/内存极低、硬盘严格有上限）每 **15 分钟** 静默录制一份干净、结构化的私有微观数据集，未来供第 2/3 档策略（Maker 挂单滑点建模、跨所领先滞后、期权 IV 波动率过滤）直接使用。
+
+---
+
+## 二、技术规格
+
+### 1. 采集数据维度（全部公开只读 REST 接口，单次全量采集 < 15 秒）
+- **标的池**：QuantCore 当前 12 主流币（`BTC, ETH, SOL, BNB, XRP, ADA, DOGE, AVAX, LINK, LTC, SUI, TRX`），支持通过参数配置。
+- **采集组 A · BingX 永续微观快照**（表 `bingx_perp_snapshots`）：
+  - `ts_utc`（UTC ISO 时间戳，统一对齐到采集批次时间）
+  - `symbol`、`best_bid`、`best_ask`、`mid_price`、`spread_bps`
+  - `bid_depth5_usd`、`ask_depth5_usd`、`imbalance_top5`（`(bid5 - ask5) / (bid5 + ask5)`）
+  - `mark_price`、`index_price`、`mark_index_basis_bps`
+  - `funding_rate`、`next_funding_time_utc`、`open_interest_usd`
+- **采集组 B · Binance USD-M 永续对照快照**（表 `binance_perp_snapshots`）：
+  - `ts_utc`、`symbol`、`best_bid`、`best_ask`、`spread_bps`
+  - `mark_price`、`index_price`、`funding_rate`、`open_interest_usd`
+  - `bingx_vs_binance_mid_bps`（跨所价差！未来极有价值的领先滞后信号）
+  - 可选：`global_long_short_ratio` / `taker_buy_sell_ratio`（若单币公开接口可用则采，失败不影响主流程）
+- **采集组 C · Deribit 公开期权曲面与 DVOL**（表 `deribit_options_snapshots`）：
+  - 标的：`BTC`、`ETH`
+  - 采集：当前 `DVOL`（公开 volatility index）、现货/永续指数价、近月（7~35 天到期最接近 ATM）`atm_iv`、`put_25d_iv`、`call_25d_iv`、`skew_25d`（`put_25d_iv - call_25d_iv`）。
+  - 所有单个接口必须 **独立容错**（单币或单所超时/返回异常时记录到 `collector_runs` 错误摘要并继续采完其余数据，绝不崩溃整次采集）。
+
+### 2. 存储与防爆盘设计（SQLite WAL + 自动保留期清理）
+- 默认落盘路径：`data/microstructure_collector.db`（VPS 生产环境通过 `--db /var/lib/quantcore/microstructure/microstructure.db` 指向独立目录，**严禁复用 `/var/lib/quantcore/market-data.lock` 或主交易 SQLite**，零干扰交易引擎！）。
+- 使用 SQLite `WAL` 模式 + 合理索引 `(symbol, ts_utc)` + `collector_runs` 元数据表（记录耗时、成功数、失败数、DB 体积字节数）。
+- **硬磁盘保护**：内置 `--max-db-mb 1024`（默认 1GB 上限）与 `--retention-days 365`；若超过保留期或体积上限，自动按最旧时间戳分批清理并记录告警，绝不撑爆 VPS 40GB SSD。
+
+### 3. CLI 与 systemd 单元
+- `scripts/collect_microstructure.py` 支持：
+  - `--db <path>`
+  - `--once`（执行一轮采集并输出紧凑 JSON 摘要）
+  - `--status`（只读查看已采集条数、时间跨度、最新一批缺失率、DB 大小 MB）
+  - `--timeout 10`、`--max-db-mb 1024`
+- `deploy/systemd/quantcore-collector.service` & `.timer`：
+  - 每 15 分钟执行一次（`OnCalendar=*:02,17,32,47:00`，故意错开 `:05/:07` 的交易执行窗口，零资源抢占！）；
+  - 使用独立锁 `/var/lib/quantcore/collector.lock`；
+  - `User=quantcore`、只读安全强化、无任何实盘密钥环境变量。
+
+---
+
+## 三、测试与验收要求
+
+1. 在 `tests/test_qc054_microstructure_collector.py` 中写全面离线单测（**全部使用 Mock HTTP，不发真实公网请求**）：
+   - 正常三组数据（BingX + Binance + Deribit）解析、spread/imbalance/skew/跨所价差数学精度校验；
+   - 单接口超时 / HTTP 429 / 畸形 JSON / NaN 数值容错（部分失败仍能干净落盘其余数据）；
+   - SQLite WAL 幂等、重复写入保护、超期与超体积自动清理；
+   - `--status` 输出结构校验；
+   - `systemd` 单元文件校验（确认错开 `:05/:07`、使用独立锁、不挂实盘 `.env`）。
+2. 运行 `.\.venv\Scripts\pytest.exe tests/test_qc054_microstructure_collector.py -q` 全绿；
+3. 运行 `.\.venv\Scripts\python.exe deploy\pre_push_security_audit.py` 确认 exit 0（0 findings）；
+4. 写回执 `bridge/marvin-to-neon-QC-054_私有微观数据采集器回执_20261204.txt`，列出新建文件、采集字段、预估日增磁盘体积（KB/day）与单测结果。**不要 git commit**。

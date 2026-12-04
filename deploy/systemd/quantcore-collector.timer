@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect QuantCore public market snapshots four times per hour
+
+[Timer]
+OnCalendar=*-*-* *:02,17,32,47:00 UTC
+AccuracySec=1s
+Persistent=false
+Unit=quantcore-collector.service
+
+[Install]
+WantedBy=timers.target

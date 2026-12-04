@@ -1,0 +1,37 @@
+# QC-054 回执 · 15 分钟微观结构与 Deribit 期权曲面采集
+
+## 交付文件
+
+- src/quantcore/data/microstructure_collector.py
+- scripts/collect_microstructure.py
+- deploy/systemd/quantcore-collector.service
+- deploy/systemd/quantcore-collector.timer
+- tests/test_qc054_microstructure_collector.py
+- bridge/marvin-to-neon-QC-054_私有微观数据采集器回执_20261204.txt
+
+## 字段及口径
+
+- BingX 12 币 USDT 永续：买一、卖一、中间价、点差 bps、买卖前五档美元名义、前五档不平衡、标记价、指数价、标记与指数基差 bps、资金费率、下一次结算 UTC 时间、未平仓量美元名义。档位数量为基础币，持仓量以标记价折算。
+- Binance USD-M 同币：买一、卖一、点差、标记价、指数价、资金费率、未平仓量美元名义、BingX 相对 Binance 的中间价差 bps，以及可用的全市场多空账户比与主动买卖量比。两所同币盘口在同一节拍发起，跨所差需两边都有有效盘口。
+- Deribit BTC、ETH：最新已闭合一分钟 DVOL、现货指数、永续合约指数、到期时间、ATM IV、25Δ Put IV / Call IV、Put IV 减 Call IV。选取 7–35 天内最接近 30 天且有配对行权价的到期，ATM 取同一最接近价位的 Call/Put 标记 IV 均值。25Δ 使用场所报告 delta 插值或接受足够接近的单点，远离目标时留空。IV 与偏度使用百分数/百分点口径。
+- 同一批按 UTC 15 分钟桶落表，记录真实采集开始时间。collector_runs 披露耗时、完整及缺失行数、有效写入数、文件体积和简短错误/清理摘要。部分失败保留同批可用字段，可选比率不计入整行缺失率。
+
+## 落盘与运行
+
+- SQLite WAL 使用独立 application_id，拒绝复用交易账本及市场锁。唯一键防止同批重复写入，按币种和时间建索引。默认 365 天保留、1024 MiB 上限。按最旧时间桶跨表分批删除，使用 WAL checkpoint、SQLite 页数限额和文件系统预留；WAL 被读取者占用或磁盘空间不足时阻断新采集。
+- systemd 以 quantcore 身份在 UTC 每小时 :02/:17/:32/:47 运行。专用 StateDirectory 和目录 flock 锁路径为 /var/lib/quantcore/collector.lock，数据库为 /var/lib/quantcore/microstructure/microstructure.db。单元限制写入区域、隐藏交易状态与凭据文件、15 秒超时。网络采集预算 13 秒，BingX 深度、持仓量分端点限速；每个交易所使用独立连接池。
+- 检查入口：项目 Python 运行 scripts/collect_microstructure.py --status --db <collector.db>。已验证空库、已提交库及带待 checkpoint WAL 的只读查询。
+
+## 验收
+
+- 离线 pytest：16 passed，退出码 0。覆盖三所数学口径、超时/429/坏 JSON/NaN、WAL、重复采集、保留期、体积裁剪、读写隔离、CLI 和单元文件。
+- 在临时数据库以 Mock HTTP 测量默认 12 币加 BTC/ETH 期权：完整批次 26 行，按生产限速的一轮 11.875 秒。全天 96 批次共 2,496 行，占 421,888 字节（412 KiB，含建库）；首批之后增加 385,024 字节（376 KiB）。按该模拟样本估算日增约 380–415 KiB，实际随行情数值及错误摘要波动。
+- deploy/pre_push_security_audit.py：PASS，0 findings，退出码 0。由于并行禁暂存，另用同一审计规则补扫六个新文件。
+- 本次测试未请求真实行情端点，未在德国 VPS 运行或启用单元。未修改既有文件，未暂存、提交或同步邮箱。
+
+公开接口参考：
+
+- BingX https://github.com/BingX-API/api-ai-skills/blob/main/skills/swap-market/api-reference.md
+- Binance https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data
+- Deribit https://docs.deribit.com/articles/json-rpc-overview
+- Deribit Greeks https://docs.deribit.com/api-reference/market-data/public-get_order_book

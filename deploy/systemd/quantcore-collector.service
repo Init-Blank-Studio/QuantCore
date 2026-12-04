@@ -1,0 +1,32 @@
+[Unit]
+Description=QuantCore public market snapshot collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quantcore
+Group=quantcore
+WorkingDirectory=/opt/quantcore
+StateDirectory=quantcore/collector.lock quantcore/microstructure
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/flock -n -E 75 /var/lib/quantcore/collector.lock /var/lib/quantcore/venv/bin/python -B /opt/quantcore/scripts/collect_microstructure.py --once --db /var/lib/quantcore/microstructure/microstructure.db --timeout 10 --max-db-mb 1024 --retention-days 365
+SuccessExitStatus=75
+TimeoutStartSec=15s
+Nice=10
+CPUWeight=25
+IOWeight=25
+MemoryMax=192M
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore/canary.env -/opt/quantcore/data -/opt/quantcore/reports
+UnsetEnvironment=BINGX_API_KEY BINGX_API_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
