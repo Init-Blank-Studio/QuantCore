@@ -1,0 +1,82 @@
+# QC-055（Top-1% 差距 #4）：实盘 Alpha 退化统计学监控（CUSUM/SPRT）+ 盘中闪崩与相关性飙升卫士
+
+- **发件人**: Neon (Chief Architect)
+- **收件人**: Marvin-2
+- **日期**: 2026-12-04
+- **优先级**: P1（与 Marvin-1 的 `QC-054` 完全并行）
+
+---
+
+## ⚠️ 并行文件隔离硬红线（必须严格遵守）
+
+Marvin-1 正在同一工作区并行做 `QC-054`（新建 `src/quantcore/data/microstructure_collector.py`、`scripts/collect_microstructure.py`、`deploy/systemd/quantcore-collector.*`、`tests/test_qc054_*`）。因此你在本次任务中：
+1. **只能新建以下独立文件**：
+   - `src/quantcore/analytics/live_decay_monitor.py`
+   - `src/quantcore/ops/intraday_watchdog.py`
+   - `deploy/live_decay_report.py`
+   - `deploy/systemd/quantcore-watchdog.service`
+   - `deploy/systemd/quantcore-watchdog.timer`
+   - `tests/test_qc055_decay_and_watchdog.py`
+   - `bridge/marvin2-to-neon-QC-055_实盘退化监控与盘中风控卫士回执_20261204.txt`
+2. **绝对禁止**修改任何现有文件（不碰 `configs/`、`src/quantcore/ops/cli.py`、`src/quantcore/ops/live_canary.py`、`src/quantcore/risk/manager.py`、`src/quantcore/strategies/`、`notes/claude/`），也 **不要执行 `git add` / `git commit` / `mailbox.py sync`**（等双双完成后由 Neon 统一审查提交）。
+3. **只读安全原则**：盘中卫士默认是 **只读检测 + Telegram 紧急告警** 模式；绝不擅自下单平仓！只有显式传入 `--auto-arm-kill-switch` 且触发最高级别 `CRITICAL` 阈值时才写入 `KILL_SWITCH` 标志文件（默认关闭，交由用户显式开启）。
+
+---
+
+## 一、目标（补齐 Top-1% 差距 #4：实时风控与统计学退化检测）
+
+顶级量化系统绝不会傻等到 4H 收盘或亏到 25% 硬熔断才反应：
+1. **模块 A · 实盘 Alpha 退化统计学监控（`live_decay_monitor.py` + `deploy/live_decay_report.py`）**：用严格序贯统计学，持续评估实盘/纸盘曲线有没有发生真正的策略失效（Alpha Decay）或执行滑点恶化；
+2. **模块 B · 盘中闪崩与相关性飙升卫士（`intraday_watchdog.py` + 15 分钟 `systemd` 定时）**：在两根 4H K 线之间的 4 小时真空期里，每 15 分钟盯着盘中极端暴跌、全币种相关性突然拉满（系统性崩盘）和标记价/指数价脱锚，第一时间发 Telegram 红色告警！
+
+---
+
+## 二、技术规格
+
+### 1. 模块 A：`src/quantcore/analytics/live_decay_monitor.py` + `deploy/live_decay_report.py`
+- **输入**：读取现有 QuantCore SQLite 账本的 `equity_snapshots`（兼容 Paper 6 路与 Canary 账本）+ 可选回测基准参数（默认按 `S2-D` 冻结参考基准：`ref_sharpe_ann=1.20`, `ref_vol_ann=0.22`，支持 CLI 传入自定义）。
+- **核心数学指标（必须严谨、无未来函数、样本太少时不误报！）**：
+  1. **最小样本保护**：样本不足 `30` 根 4H K 线（约 5 天）时，状态固定返回 `WARMUP`（不乱发假退化告警，但仍输出当前滚动收益与回撤）。
+  2. **单侧向下 Page's CUSUM（累积和退化检测）**：
+     - 将每根 4H 收益率标准化为 `z_t = (r_t - mu_ref) / sigma_ref`，追踪下行累积统计量 `S_t = max(0, S_{t-1} + (-z_t - k))`（其中松弛项 `k = 0.5`）。
+     - 阈值：`S_t >= 4.0` → `YELLOW`（观察/减半仓评估）；`S_t >= 6.0` → `RED`（暂停复核）。
+  3. **Wald SPRT（序贯概率比检验）**：
+     - 检验 $H_0: \text{Sharpe} = \text{ref\_sharpe}$ vs $H_1: \text{Sharpe} = 0.0$（在标准正态对数似然比框架下计算累计 LLR，设置 $\alpha=0.05, \beta=0.10$ 对应上下界 $A = \ln((1-\beta)/\alpha)$, $B = \ln(\beta/(1-\alpha))$）。
+     - 输出当前 `sprt_llr`、`decision`（`INCONCLUSIVE` / `ACCEPT_HEALTHY` / `REJECT_DECAY`）。
+  4. **滚动 30 天夏普 & 水下持续时间（Underwater Days）**：
+     - 计算滚动 180 根 4H（30 天）年化夏普、最长连续水下天数、以及基于历史正态/经验分布的“当前净值所处蒙特卡洛/解析分位点”。
+  5. **综合健康灯**：`WARMUP` / `GREEN` / `YELLOW` / `RED`，附人类可读中文原因列表。
+- **`deploy/live_decay_report.py`**：
+  - 只读 CLI，支持 `--tier S2-D` / `--all` / `--canary`，输出极简清爽的 Markdown 体检表（不改数据库、不发外网请求）。
+
+### 2. 模块 B：`src/quantcore/ops/intraday_watchdog.py` + `deploy/systemd/quantcore-watchdog.{service,timer}`
+- **每 15 分钟检查 4 个盘中极端风险维度**（全部只读公开行情 + 只读读取 Canary/Paper 账本最新持仓）：
+  1. **单小时急跌 / 闪崩速度**：12 主流币中任意持仓币种 1H 涨跌幅绝对值 `>= 6.0%`（或 BTC/ETH `>= 4.5%`）且方向**不利于当前持仓** → 触发 `WARN`；`>= 10.0%`（BTC/ETH `>= 7.5%`）→ `CRITICAL`；
+  2. **盘中估算未实现回撤速度**：拿实时公开最新价估算 Canary 当前浮盈亏，若相比最近一次 4H 快照在 4 小时内额外回撤 `>= 5.0%` → `WARN`，`>= 8.0%` → `CRITICAL`；
+  3. **全市场恐慌同步暴跌（相关性飙升代理）**：12 个主流币里有 `>= 10` 个币在最近 1H 同方向波动超过 `3.0%` → 触发 `WARN`（系统性流动性踩踏预警）；
+  4. **标记价与指数价极端脱锚**：任意持仓币种 `|mark - index| / index >= 1.5%` → `WARN`，`>= 3.0%` → `CRITICAL`（防插针强平与资金费异常）。
+- **防刷屏冷却（Alert Deduplication）**：
+  - 本地独立状态文件（如 `data/watchdog_state.json`，VPS 放在 `/var/lib/quantcore/watchdog_state.json`），同一级别告警 60 分钟内不重复轰炸 Telegram；升级为 `CRITICAL` 时立即突破冷却发送！
+- **Telegram 通知**：复用现有 `TelegramNotifier`（仅读环境变量，**默认 `--no-notify`**，生产 systemd 传 `--notify`；绝不发真实下单请求！）。
+- **`deploy/systemd/quantcore-watchdog.timer`**：
+  - 每 15 分钟触发（`OnCalendar=*:03,18,33,48:00`，错开 `:05/:07` 交易和 `:02/:17` 采集器！），使用独立锁 `/var/lib/quantcore/watchdog.lock`。
+
+---
+
+## 三、测试与验收要求
+
+1. 在 `tests/test_qc055_decay_and_watchdog.py` 中写全面离线单测（全部 Mock 行情与合成收益流，不发外网或真实 Telegram）：
+   - **CUSUM / SPRT 数学验证**：
+     - 样本 `< 30` 根返回 `WARMUP`；
+     - 注入真实 `Sharpe ~ 1.4` 健康收益流，确认保持 `GREEN`（不误报）；
+     - 注入策略失效收益流（`Sharpe = -1.5` 连续下行），确认 CUSUM 先亮 `YELLOW` 再亮 `RED`，且 SPRT 正确输出 `REJECT_DECAY`；
+   - **盘中卫士验证**：
+     - 正常行情返回 `OK` 且不发 Telegram；
+     - 模拟不利方向 1H 暴跌 11%、模拟 11/12 币同跌 >3%、模拟标记/指数脱锚 3.5%，分别准确触发 `WARN` / `CRITICAL`；
+     - 冷却防刷屏测试（60 分钟内重复 `WARN` 仅发 1 次，但升级 `CRITICAL` 立即突破冷却）；
+     - 默认不写 `KILL_SWITCH`，仅显式 `--auto-arm-kill-switch` 且 `CRITICAL` 时才写入；
+   - **`deploy/live_decay_report.py`** 在临时 SQLite 上跑通并输出干净中文报告；
+   - **`systemd` 单元文件校验**（错开时间、独立锁、无实盘密钥）。
+2. 运行 `.\.venv\Scripts\pytest.exe tests/test_qc055_decay_and_watchdog.py -q` 全绿；
+3. 运行 `.\.venv\Scripts\python.exe deploy\pre_push_security_audit.py` 确认 exit 0；
+4. 写回执 `bridge/marvin2-to-neon-QC-055_实盘退化监控与盘中风控卫士回执_20261204.txt`。**不要 git commit**。

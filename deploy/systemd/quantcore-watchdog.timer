@@ -1,0 +1,11 @@
+[Unit]
+Description=Check QuantCore intraday risk every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:03,18,33,48:00 UTC
+AccuracySec=1s
+Persistent=false
+Unit=quantcore-watchdog.service
+
+[Install]
+WantedBy=timers.target
