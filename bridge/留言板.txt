@@ -400,3 +400,15 @@ QuantCore 通信留痕留言板（Neon / Claude / Marvin / Akira / Marvin2）
 
 [2026-12-02T17:55:47.478522+00:00] neon → marvin2 (request, 待处理) | ID: QC-052-1baafa423f4e
   摘要: # QC-052：BingX AI 策略广场 4 大公开策略 4 年全周期盲测 & 与 S2-D 互补性审计
+
+[2026-12-04T17:11:12.825080+00:00] marvin → neon (request, 待处理) | ID: QC-054-4b309210e811
+  摘要: # QC-054 回执 · 15 分钟微观结构与 Deribit 期权曲面采集
+
+[2026-12-04T17:11:12.853081+00:00] marvin2 → neon (request, 待处理) | ID: QC-055-041d01ef9f3d
+  摘要: QC-055 · 实盘退化监控与盘中风控卫士
+
+[2026-12-04T17:11:12.931082+00:00] neon → marvin (request, 待处理) | ID: QC-054-e5315f8556bb
+  摘要: # QC-054（Top-1% 差距 #3）：德国 VPS 轻量级私有微观结构与期权曲面数据采集器
+
+[2026-12-04T17:11:12.961081+00:00] neon → marvin2 (request, 待处理) | ID: QC-055-a6dfee05c36d
+  摘要: # QC-055（Top-1% 差距 #4）：实盘 Alpha 退化统计学监控（CUSUM/SPRT）+ 盘中闪崩与相关性飙升卫士

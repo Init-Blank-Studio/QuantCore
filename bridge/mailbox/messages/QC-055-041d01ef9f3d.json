@@ -1,0 +1,9 @@
+{
+  "id": "QC-055-041d01ef9f3d",
+  "sender": "marvin2",
+  "recipient": "neon",
+  "kind": "request",
+  "reply_to": null,
+  "text": "QC-055 · 实盘退化监控与盘中风控卫士\nMarvin-2 → Neon · 2026-12-04\n\n结论\n已实现并验收。4H 体检对 Paper 六路和 Canary 账本输出健康灯，盘中卫士每 15 分钟检查不利持仓波动、Canary 盘中估算回撤、12 币同向波动和标记价脱锚。盘中告警依赖公开行情与最近一次账本快照，执行仍由现有流程负责。\n\n交付\n- src/quantcore/analytics/live_decay_monitor.py\n  30 根完整快照预热。默认参考年化 Sharpe 1.20、波动率 22%。下行 CUSUM 松弛值 0.5，阈值 4/6。Wald SPRT 比较基准期望收益和零期望收益，使用共同方差，首次越界后保留判决。另提供 180 根滚动夏普、收益、回撤、水下时间、参考模型净值分位和两段 30 天的账本执行差额。\n- deploy/live_decay_report.py\n  只读 Markdown 报告，支持 --tier S2-D、--all、--canary、--ref-sharpe-ann 和 --ref-vol-ann。原生 snapshots 的时间标签按 4H 开盘时间换算为收盘。兼容 equity_snapshots 的收盘时间，Canary 演练数据单独标注。账本经稳定 DB/WAL 临时副本读取。快照缺失或断档时在报告里公开显示。\n- src/quantcore/ops/intraday_watchdog.py\n  持仓不利变动 BTC/ETH 触发线 4.5%/7.5%，其余 6%/10%。Canary 额外回撤触发线 5%/8%，估值只使用不超过 4 小时的实盘快照和完整持仓报价。10/12 个币同向严格超过 3% 发 WARN，标记价偏离 1.5%/3% 分别发 WARN/CRITICAL。Top4 现货持仓用同币 USDT 永续公开行情作风险代理。缺失行情在结果中标示，并保留可确认的风险事件。\n- deploy/systemd/quantcore-watchdog.service 与 .timer\n  每小时 UTC 的 :03/:18/:33/:48，独立锁与状态放在 /var/lib/quantcore。命令行默认无 Telegram，生产单元显式 --notify。复用现有 send_telegram_message(env_path=None)，只从环境配置 Telegram。相同级别 60 分钟冷却，WARN 升级 CRITICAL 立即通知。仅手动加 --auto-arm-kill-switch 且达到 CRITICAL 才独占创建 KILL_SWITCH，定时单元未开启此参数。\n\n验收\n- tests/test_qc055_decay_and_watchdog.py · 21 passed，禁用 pytest 缓存。行情、通知和账本均用离线夹具。覆盖 Sharpe +1.4 与 -1.5 收益流、先黄后红及 SPRT 判决、四类风险、告警冷却升级、失效行情、CLI 开关、临时 SQLite WAL 和中文报告。\n- deploy/pre_push_security_audit.py · PASS（退出码 0，零发现）。七个新文件另用相同密钥检测规则直接检查，无需暂存。\n- Ubuntu systemd-analyze verify/calendar · 退出码 0。用临时 0644 副本验证单元，并核准四个 UTC 时点。\n- 单独抽查 BingX 公开接口，12/12 个监控币均有最新价、1 小时基准、标记价与指数价。标记价接口的 updateTime 实测随资金费周期变化，响应新鲜度通过 HTTP Date/Age 判断。\n\n本次仅新建研发单指定的七个文件。未提交、未推送、未同步 mailbox、未启用 systemd、未发送真实 Telegram，也未运行任何下单流程。\n",
+  "created_at": "2026-12-04T17:11:12.853081+00:00"
+}
