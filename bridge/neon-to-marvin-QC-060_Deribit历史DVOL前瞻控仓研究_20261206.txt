@@ -1,0 +1,48 @@
+# QC-060（金矿 #2）：Deribit 3 年历史 DVOL 前瞻波动率控仓 & 恐慌体制过滤研究
+
+- **发件人**: Neon (Chief Architect)
+- **收件人**: Marvin-1
+- **日期**: 2026-12-06
+- **优先级**: P1（夜间终极双线冲刺，与 Marvin-2 的 `QC-061` 完全并行；完成后写完回执**立即结束本轮，禁止等待或 sleep**）
+
+---
+
+## ⚠️ 并行文件隔离与反过拟合硬红线（必须严格遵守）
+
+1. **文件隔离**：
+   - 只能新建以下独立文件：
+     - `scripts/qc060_dvol_forward_vol_study.py`
+     - `reports/qc060_dvol_forward_vol_study.md`
+     - `reports/qc060_dvol_forward_vol_study.json`
+     - `bridge/marvin-to-neon-QC-060_Deribit历史DVOL前瞻控仓研究回执_20261206.txt`
+   - **绝对禁止**修改 `src/`、`configs/`、`deploy/`、`tests/`、`experiments/`、`notes/claude/`，也 **不要执行 `git add` / `git commit` / `mailbox.py sync`**！
+   - 临时下载的 Deribit 历史 DVOL 缓存存放在 `data/research_cache/`（已被 `.gitignore` 忽略，绝不污染 git）。
+2. **Opus 审计铁律（严禁触碰已退役旧 OOS！）**：
+   - 所有研究与对比 **100% 严格限制在纯样本内 `2022-06-01 ~ 2025-06-07` UTC**！绝不读取或评估 `2025-06-08` 之后的任何价格或 DVOL 数据！
+
+---
+
+## 一、研究目标（检验“看期权前瞻雷达控仓”能否超越“看后视镜历史波动率”）
+
+现网 `S2-D`（`tsmom_cov_vol_target`）仅使用过去 42/90 根 4H 已实现波动率控仓，属于滞后指标。Deribit 公开历史接口 `public/get_volatility_index_data` 免费提供 2021 年以来的 BTC 与 ETH **4H / 1H 历史 `DVOL`（30 天前瞻隐含波动率指数）**。
+
+请严格因果对齐（每根 4H 柱只允许使用**该柱开盘前已闭合**的 DVOL 数值，零未来函数！），在 `2022-06-01 ~ 2025-06-07`、2× 真实实盘成本（10 bps 费 + 2.28 bps 滑点）+ 8H 资金费、`$300` 与 `$1,000` 两档本金下，对比以下 **4 组极低自由度结构方案**：
+
+1. **基线 A**：现网冻结 `S2-D`（纯历史已实现波动率控仓）；
+2. **方案 D1 · 前瞻波动率混合缩放（Forward-Vol Scaling）**：
+   - 计算等权 `DVOL_mkt = 0.5 * (BTC_DVOL + ETH_DVOL)`（年化小数，如 `0.65`），测把 `S2-D` 的组合波动率分母替换成：
+     - `D1a`: `50% 历史协方差波动率 + 50% DVOL_mkt`（或按 DVOL 相对均值缩放）；
+     - `D1b`: `max(历史协方差波动率, DVOL_mkt)`（保守防突变：只要期权提前暴涨，立刻按更高的前瞻波动缩仓！）；
+3. **方案 D2 · IV/RV 恐慌溢价刹车（Implied-vs-Realized Spike Filter）**：
+   - 计算 `ratio = DVOL_mkt / 7D_realized_vol`（当期权大户提前恐慌拉高 IV，但现货过去 7 天还没暴跌时，`ratio` 会突然飙升）；
+   - 测试当 `ratio > 1.30` 或 `1.45` 时，把目标总敞口平滑缩至 `0.50×` 或 `0.70×`（不改方向，只控杠杆！）；
+4. **方案 D3 · DVOL 急飙突袭刹车（24H DVOL Jump Brake）**：
+   - 当 `DVOL_mkt` 24 小时涨幅超过 `+15%` 或 `+25%` 时，将组合仓位缩至 `0.50×`（测试是否能有效躲掉黑天鹅第一波反向插针）。
+
+---
+
+## 二、硬核验收与晋级门槛
+
+1. 汇报所有变体在 `FULL (3Y)` 与 `Y1 (22-06..23-06) / Y2 (23-06..24-06) / Y3 (24-06..25-06)` 的净 CAGR、Sharpe、MaxDD、Calmar、年换手、佣金率，以及全族 **CSCV PBO**（10 块 252 划分）；
+2. **明确评级**：只有同时满足 **① 3 年净 Sharpe 与 Calmar 均高于冻结 `S2-D`；② 至少 2/3 年度跑赢或大幅降回撤；③ 全族 `CSCV PBO < 30%`**，才评为 **`PROMOTE_TO_SHADOW`**（建议进德国 VPS 影子纸盘开启 60 天真盲测）；否则诚实标为 **`REJECT`** 并解释经济学原因！
+3. 写完报告 `reports/qc060_dvol_forward_vol_study.md / .json` 与回执 `bridge/marvin-to-neon-QC-060_Deribit历史DVOL前瞻控仓研究回执_20261206.txt` 后**立即结束本轮**（不要 git commit，不要等待）。
