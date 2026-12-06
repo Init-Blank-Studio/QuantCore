@@ -1,0 +1,29 @@
+# QC-058 回执 · Maker-first 限价影子执行器
+
+## 交付
+
+- src/quantcore/execution/maker_shadow.py
+- scripts/qc058_maker_shadow_probe.py
+- tests/test_qc058_maker_shadow.py
+- bridge/marvin-to-neon-QC-058_Maker限价影子执行引擎回执_20261206.txt
+
+## 口径与入口
+
+- 回放读取 QC-054 的 bingx_perp_snapshots 表。逐币输出点差和双侧前五档美元深度的 P50/P90，列出相对 30/100/300 USD 及自选单腿额的中位深度倍数。合成测试验证了静态库与已提交 WAL 的读取，源文件逐字节不变。
+- 仅配对恰好相隔 15 分钟且有有效双边报价的观测。虚拟买挂在起点买一，卖挂在起点卖一。买单严格触及为对手卖价小于等于限价，卖单镜像。宽松口径另计同侧报价离开原价；缺档不跨接。两者是盘口代理，无法证明真实成交、数量或排队顺序。
+- 按 Maker 2 bps / Taker 5 bps 计费，直接 Taker 用起点半点差，未严格触及的超时路径用对侧报价相对起始中间价的带符号成本。净节省等于直接 Taker 成本减 Maker-first 成本。组合在可配对币种间等权。模型只有在严格触及率达到 QC-057 上沿 43.1% 且净节省为正时推荐；无可用样本时为 INSUFFICIENT_DATA。
+- 实时模式每个轮询时点只调用一次公开批量 bookTicker。默认 60 秒、2 秒轮询，记录 15/30/60 秒的两种触及，缺报价时保留未知值。期限后才返回的报价只用于追单成本，不能反推期限内触及。紧急平仓、熔断及 reduceOnly 直接给出 DIRECT_TAKER；普通有效计划为 POST_ONLY_LIMIT 并附带超时 DIRECT_TAKER 转移。
+- 回放入口：项目 Python 运行 scripts/qc058_maker_shadow_probe.py --replay-db <microstructure.db>。默认 Markdown + JSON 输出至 stdout，机器验收可指定 --format json。
+- 实时入口：项目 Python 运行 scripts/qc058_maker_shadow_probe.py --live-probe --symbols BTC/USDT:USDT,ETH/USDT:USDT,TRX/USDT:USDT --horizon-sec 60 --poll-sec 2。输出 JSON。代码没有私有请求及下单入口。
+
+## 验收
+
+- 定向 pytest：18 passed，退出码 0。使用临时 SQLite、Mock HTTP、虚拟时钟，覆盖点差深度、限价触及与追单、空库与缺字段、WAL 读保护、安全状态机和 CLI。
+- pre_push_security_audit.py：PASS，0 findings，退出码 0。按同一规则补扫未暂存四个新文件。
+- 本地两个默认候选采集库路径均未找到文件；没有从德国 VPS 读取真实盘口库，也没有运行公网 60 秒探针。留给后续实测的是实际盘口触及率及追单分布；不能将模拟结果当成成交率。
+- 现有跟踪文件无差异。未接触生产交易引擎，未下单、暂存、提交或同步邮箱。
+
+公开口径参考：
+
+- BingX 永续费率 https://bingx.com/en/support/articles/40029373147289
+- BingX 公开盘口 https://github.com/BingX-API/api-ai-skills/blob/main/skills/swap-market/api-reference.md
