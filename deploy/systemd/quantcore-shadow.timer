@@ -1,0 +1,11 @@
+[Unit]
+Description=Run QuantCore shadow desk after each 4H close
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:08:00 UTC
+AccuracySec=1s
+Persistent=true
+Unit=quantcore-shadow.service
+
+[Install]
+WantedBy=timers.target

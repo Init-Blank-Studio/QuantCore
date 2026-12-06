@@ -1,0 +1,35 @@
+[Unit]
+Description=QuantCore isolated forward shadow desk (4H)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quantcore
+Group=quantcore
+WorkingDirectory=/opt/quantcore
+StateDirectory=quantcore/shadow
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/quantcore/shadow
+Environment=UV_NO_DEV=1
+Environment=UV_NO_ENV_FILE=1
+Environment=UV_OFFLINE=1
+Environment=UV_CACHE_DIR=/var/lib/quantcore/shadow/uv/cache
+Environment=UV_PROJECT_ENVIRONMENT=/var/lib/quantcore/shadow/venv
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore
+# Leave the production data and reports read-only under ProtectSystem.
+ReadWritePaths=/opt/quantcore/data/shadow /var/lib/quantcore/market-data.lock
+TimeoutStartSec=15min
+ExecStart=/usr/bin/flock --wait 600 /var/lib/quantcore/market-data.lock /usr/local/bin/uv run --frozen python -m quantcore.ops.shadow_desk --step
