@@ -76,8 +76,10 @@ def _same_path(first: Path, second: Path) -> bool:
     return first == second or first.exists() and second.exists() and first.samefile(second)
 
 
-def _load_plan(config_path, universe_path, paper_db_path):
+def _load_plan(config_path, universe_path, paper_db_path, *, live=False):
     config = CanaryConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
+    if live and config.dry_run and "dry_run" in config.model_fields_set:
+        raise ValueError("Canary configuration explicitly sets dry_run=true; live orders are forbidden")
     target = CANARY_TARGETS.get(config.tier_id)
     if (
         target is None or config.run_id != f"live_canary_{config.tier_id}" or config.timeframe != "4h"
@@ -555,7 +557,7 @@ def run_live_canary_step(
 ) -> dict[str, Any]:
     """Process at most the newest closed 4H bar. Credentials are process environment only."""
     is_live = _live_mode(live, confirm_live)
-    config, spec = _load_plan(config_path, universe_path, paper_db_path)
+    config, spec = _load_plan(config_path, universe_path, paper_db_path, live=is_live)
     now = _utc_now(now_utc)
     latest = now.floor("4h") - BAR
     with _writer_lock(config.db_path.resolve()):
@@ -669,7 +671,7 @@ def emergency_flatten_canary(
 ) -> dict[str, Any]:
     """Reduce current positions only, using the same process lock as the live step."""
     is_live = _live_mode(live, confirm_live)
-    config, spec = _load_plan(config_path, universe_path, paper_db_path)
+    config, spec = _load_plan(config_path, universe_path, paper_db_path, live=is_live)
     now = _utc_now(now_utc)
     with _writer_lock(config.db_path.resolve()):
         db = StateDB(config.db_path)

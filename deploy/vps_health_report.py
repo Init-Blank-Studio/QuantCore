@@ -372,7 +372,9 @@ def canary_report_fault(text, previous, as_of):
 def canary_score(conn, config, root, as_of):
     real_id = config.run_id
     dry_id = real_id + "_dry_run"
-    stamps, _, risk, snaps = _book(conn, dry_id)
+    live = conn.execute("SELECT 1 FROM snapshots WHERE run_id = ? LIMIT 1", (real_id,)).fetchone() is not None
+    run_id = real_id if live else dry_id
+    stamps, _, risk, snaps = _book(conn, run_id)
     real = conn.execute("SELECT risk_json FROM engine_state WHERE run_id = ?", (real_id,)).fetchone()
     real_risk = _mapping(real[0]) if real is not None else {}
     real_halted, real_permanent = _flags(real_risk)
@@ -385,32 +387,37 @@ def canary_score(conn, config, root, as_of):
         faults.append("canary_snapshot_watermark_mismatch")
     if any((state_halted, permanent, real_halted, real_permanent)):
         faults.append("canary_risk_halted")
-    if last is None:
+    if last is None and not live:
         waits.append("canary_no_dry_run")
-    elif close < floor_4h(as_of - GRACE):
-        faults.append("canary_dry_run_stale")
+    elif close is not None and close < floor_4h(as_of - GRACE):
+        faults.append("canary_live_stale" if live else "canary_dry_run_stale")
+    if not live and conn.execute("SELECT 1 FROM processed_bars WHERE run_id = ? LIMIT 1", (real_id,)).fetchone():
+        faults.append("canary_snapshot_watermark_mismatch")
     flag_names = ("halted", "permanent_halt")
     if ((last and any(type(risk.get(k)) is not bool for k in flag_names))
             or (real is not None and any(type(real_risk.get(k)) is not bool for k in flag_names))):
         faults.append("canary_risk_state_unverified")
     if equity is not None and (equity <= 0 or dd < 0):
         faults.append("invalid_canary_equity")
+    checked_accounts = (real_id, real_id) if live else (dry_id, real_id)
     has_journal = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE name='canary_inflight' AND type='table'",
     ).fetchone()
     if has_journal is not None and conn.execute(
-        "SELECT 1 FROM canary_inflight WHERE run_id IN (?, ?) LIMIT 1", (dry_id, real_id),
+        "SELECT 1 FROM canary_inflight WHERE run_id IN (?, ?) LIMIT 1", checked_accounts,
     ).fetchone():
         faults.append("canary_inflight")
     if conn.execute(
         "SELECT 1 FROM orders WHERE run_id IN (?, ?) AND lower(status) = 'pending' LIMIT 1",
-        (dry_id, real_id),
+        checked_accounts,
     ).fetchone():
         faults.append("canary_pending_order")
     text = optional_text(root, root / config.report_path)
-    if canary_report_fault(text, last, as_of):
+    dry_report = "🧪 Canary 演练" in text or "QuantCore Canary 演练" in text
+    if not (live and dry_report) and canary_report_fault(text, last, as_of):
         faults.append("canary_recent_report_error")
-    return {"run_id": dry_id, "bars_completed": len(stamps), "latest_close_utc": present(close),
+    return {"run_id": run_id, "mode": "live" if live else "dry_run",
+            "bars_completed": len(stamps), "latest_close_utc": present(close),
             "equity_usd": equity, "drawdown_pct": 100 * dd if dd is not None else None,
             "halted": state_halted, "permanent_halt": permanent,
             "live_permanent_halt": real_permanent, "faults": faults, "waits": waits}
@@ -497,7 +504,9 @@ def health_report(root, db=DEFAULT_PAPER, canary_db=None, *, target="1A", as_of=
         except FAULTS:
             faults.append("canary_database_unreadable")
     report["faults"], report["waits"] = list(dict.fromkeys(faults)), list(dict.fromkeys(waits))
-    report["GO_LIVE_READINESS"] = "BLOCKED" if faults else "WAIT" if waits else "READY"
+    canary_active = report["canary"] is not None and report["canary"]["mode"] == "live"
+    ready = "LIVE_ACTIVE" if canary_active else "READY"
+    report["GO_LIVE_READINESS"] = "BLOCKED" if faults else "WAIT" if waits else ready
     return report
 
 
@@ -523,13 +532,14 @@ MESSAGES = {
     "canary_database_unreadable": "目标路线的 Canary 数据库无法稳定只读打开",
     "canary_no_dry_run": "目标路线尚无 Canary 演练闭合 K 线",
     "canary_dry_run_stale": "Canary 演练缺少最近一根已到期的 K 线",
+    "canary_live_stale": "Canary 实盘缺少最近一根已到期的 K 线",
     "canary_risk_halted": "Canary 演练或实盘状态存在未解除停机",
-    "canary_risk_state_unverified": "Canary 演练停机标志缺失",
-    "canary_snapshot_watermark_mismatch": "Canary 演练快照与水位不一致",
+    "canary_risk_state_unverified": "Canary 停机标志缺失",
+    "canary_snapshot_watermark_mismatch": "Canary 快照与水位不一致",
     "canary_inflight": "Canary 有尚未清理的执行批次",
     "canary_pending_order": "Canary 有待确认订单记录",
     "canary_recent_report_error": "最新 Canary 战报记录失败或对账异常",
-    "invalid_canary_equity": "Canary 演练资金或回撤数据无效",
+    "invalid_canary_equity": "Canary 资金或回撤数据无效",
 }
 RUNTIME_FAULT_LABELS = {
     "config_drift": "配置或策略指纹校验失败",
@@ -583,7 +593,8 @@ def render(report):
                  "账本只保留最近事件，累计次数未知。")
     canary = report["canary"]
     if canary is not None:
-        lines.append(f"Canary 演练：水位 {_cell(canary['latest_close_utc'])}，净值 "
+        mode = "实盘" if canary["mode"] == "live" else "演练"
+        lines.append(f"Canary {mode}：水位 {_cell(canary['latest_close_utc'])}，净值 "
                      f"{_cell(canary['equity_usd'], 2)} USD，回撤 {_cell(canary['drawdown_pct'], 2)}%，"
                      f"永久停机 {'有' if canary['permanent_halt'] or canary['live_permanent_halt'] else '无'}。")
     matched = sum(r["ok"] for r in report["configurations"].values())
@@ -608,7 +619,7 @@ def main(argv=None):
         parser.error("--as-of must be an ISO 8601 timestamp with timezone")
     report = health_report(Path.cwd(), args.db, args.canary_db, target=args.tier, as_of=stamp)
     print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) if args.json else render(report))
-    return {"READY": 0, "WAIT": 2, "BLOCKED": 1}[report["GO_LIVE_READINESS"]]
+    return {"READY": 0, "LIVE_ACTIVE": 0, "WAIT": 2, "BLOCKED": 1}[report["GO_LIVE_READINESS"]]
 
 
 if __name__ == "__main__":

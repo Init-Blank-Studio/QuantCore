@@ -12,6 +12,7 @@ import time
 from contextlib import AsyncExitStack, closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 
 import httpx
 
@@ -111,36 +112,61 @@ def _own_symbol(data: dict, expected: str) -> dict:
     return data
 
 
-def _curve_chain(data: list, now: datetime) -> tuple[datetime, dict]:
+def _curve_chain(data: list, symbol: str, now: datetime) -> tuple[dict, float | None]:
+    if not isinstance(data, list):
+        raise ValueError("Expected option summary rows")
+    months = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+    name_pattern = re.compile(rf"{symbol}-(\d{{1,2}})([A-Z]{{3}})(\d{{2}})-(\d+(?:[d.]\d+)?)-([CP])")
     by_expiry = {}
+    indices = []
     for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("instrument_name", ""))
+        match = name_pattern.fullmatch(name)
+        if match is None:
+            continue
+        day, month, year, raw_strike, side = match.groups()
         try:
-            if item.get("is_active") is False:
-                continue
-            expiry = _utc_ms(item["expiration_timestamp"])
+            expiry = datetime(2000 + int(year), months.index(month) + 1, int(day), 8, tzinfo=timezone.utc)
+            forward = _number(item["underlying_price"], positive=True)
+            index = item.get("index_price")
+            if index is None and item.get("underlying_index") in {"index_price", f"{symbol.lower()}_usd"}:
+                index = forward
+            if index is not None:
+                try:
+                    indices.append(_number(index, positive=True))
+                except (TypeError, ValueError, OverflowError):
+                    pass
             if not now + timedelta(days=7) <= expiry <= now + timedelta(days=35):
                 continue
-            strike = _number(item["strike"], positive=True)
-            side, name = item["option_type"], item["instrument_name"]
-            if side in {"put", "call"} and isinstance(name, str) and re.fullmatch(r"[A-Z0-9_.-]{1,80}", name):
-                by_expiry.setdefault(expiry, {}).setdefault(side, {})[strike] = name
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+            strike = _number(raw_strike.replace("d", "."), positive=True)
+            iv = _number(item["mark_iv"], positive=True)
+            years = (expiry - now).total_seconds() / (365 * 86_400)
+            sigma_t = iv / 100 * math.sqrt(years)
+            if not 0 < sigma_t < 4:
+                continue
+            # The venue reports a forward for IV calculations. Black-76 forward
+            # delta (undiscounted) uses each strike's own IV and time to expiry.
+            d1 = ((math.log(forward) - math.log(strike)) / sigma_t) + sigma_t / 2
+            call_delta = .5 * math.erfc(-d1 / math.sqrt(2))
+            delta = call_delta if side == "C" else call_delta - 1
+            by_expiry.setdefault(expiry, {}).setdefault(side, {})[strike] = (iv, delta, forward)
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
+
     for expiry in sorted(by_expiry, key=lambda date: (abs(date - now - timedelta(days=30)), date)):
         chain = by_expiry[expiry]
-        if chain.get("call", {}).keys() & chain.get("put", {}).keys():
-            return expiry, chain
-    raise ValueError("No paired option expiry in 7–35 days")
-
-
-def _option_quote(data: dict, instrument: str) -> tuple[float, float, float]:
-    if data["instrument_name"] != instrument:
-        raise ValueError("Mismatched option instrument")
-    iv = _number(data["mark_iv"], positive=True)
-    delta = _number(data["greeks"]["delta"])
-    if abs(delta) > 1:
-        raise ValueError("Invalid option delta")
-    return iv, delta, _number(data["underlying_price"], positive=True)
+        calls, puts = chain.get("C", {}), chain.get("P", {})
+        strikes = calls.keys() & puts.keys()
+        if strikes:
+            atm = min(strikes, key=lambda k: (abs(k - calls[k][2] / 2 - puts[k][2] / 2), k))
+            return {
+                "expiry_utc": _utc_text(expiry),
+                "atm_iv": calls[atm][0] / 2 + puts[atm][0] / 2,
+                "calls": list(calls.values()), "puts": list(puts.values()),
+            }, median(indices) if indices else None
+    return {}, median(indices) if indices else None
 
 
 def _wing_iv(quotes: list, target: float) -> float:
@@ -205,72 +231,39 @@ async def _deribit(reads, symbol, now):
     label = f"deribit/{symbol}"
     millis = int(now.timestamp() * 1000)
 
-    async def request(method, key, parser, **params):
-        return await reads.get(f"{label}/{key}", f"{DERIBIT}/{method}", params=params, envelope="deribit", parser=parser)
-
     def dvol(result):
         # Keep the latest completed minute within the requested recent window.
         latest = max((row for row in result["data"] if millis - 600_000 <= row[0] <= millis - 60_000),
                      key=lambda row: row[0])
         return _number(latest[4], positive=True)
 
-    def read_curve(data):
-        if not isinstance(data, list):
-            raise ValueError("Expected instrument list")
-        return _curve_chain(data, now)
-
-    async def option(name):
-        return await request("get_order_book", f"option/{name}", lambda data: _option_quote(data, name),
-                             instrument_name=name, depth=1)
-
-    async def surface():
-        index, perp, curve = await asyncio.gather(
-            request("get_index_price", "index", lambda data: _number(data["index_price"], positive=True),
-                    index_name=f"{symbol.lower()}_usd"),
-            request("ticker", "perpetual", lambda data: _number(data["index_price"], positive=True),
-                    instrument_name=f"{symbol}-PERPETUAL"),
-            request("get_instruments", "curve", read_curve, currency=symbol, kind="option", expired="false"),
-        )
-        row = {"index_price": index, "perpetual_index_price": perp}
-        if curve is None or (perp is None and index is None):
-            return row
-        expiry, chain = curve
-        row["expiry_utc"] = _utc_text(expiry)
-        forward = perp if perp is not None else index
-        strike = min(chain["call"].keys() & chain["put"].keys(), key=lambda k: (abs(k - forward), k))
-        call, put = await asyncio.gather(option(chain["call"][strike]), option(chain["put"][strike]))
-        if call is None and put is None:
-            return row
-        available = [item for item in (call, put) if item is not None]
-        iv = sum(item[0] for item in available) / len(available)
-        if len(available) == 2:
-            row["atm_iv"] = iv
-        forward = sum(item[2] for item in available) / len(available)
-        # Use ATM volatility only to choose a bounded strike sample. Use venue Greeks for final deltas.
-        sigma_t = iv / 100 * math.sqrt((expiry - now).total_seconds() / (365 * 86_400))
-        if not 0 < sigma_t < 4:
-            reads.errors[f"{label}/curve"] = "invalid_data"
-            return row
-
-        async def wing(side, target, atm):
-            normal_quantile = -.67448975 if side == "call" else .67448975
-            strike_log = math.log(forward) + sigma_t ** 2 / 2 - normal_quantile * sigma_t
-            candidates = sorted(chain[side], key=lambda k: (abs(math.log(k) - strike_log), k))[:3]
-            quotes = await asyncio.gather(*(option(chain[side][k]) for k in candidates if k != strike))
-            measured = [quote for quote in (atm, *quotes) if quote is not None]
-            return reads.parse(f"{label}/{side}_25d", lambda data: _wing_iv(data, target), measured)
-
-        row["put_25d_iv"], row["call_25d_iv"] = await asyncio.gather(wing("put", -.25, put), wing("call", .25, call))
-        if row["put_25d_iv"] is not None and row["call_25d_iv"] is not None:
-            row["skew_25d"] = row["put_25d_iv"] - row["call_25d_iv"]
-        return row
-
-    row, volatility = await asyncio.gather(
-        surface(),
-        request("get_volatility_index_data", "dvol", dvol, currency=symbol, resolution="60",
-                start_timestamp=millis - 600_000, end_timestamp=millis),
+    curve, volatility = await asyncio.gather(
+        reads.get(f"{label}/curve", f"{DERIBIT}/get_book_summary_by_currency",
+                  params={"currency": symbol, "kind": "option"}, envelope="deribit",
+                  parser=lambda data: _curve_chain(data, symbol, now)),
+        reads.get(f"{label}/dvol", f"{DERIBIT}/get_volatility_index_data",
+                  params={"currency": symbol, "resolution": "60",
+                          "start_timestamp": millis - 600_000, "end_timestamp": millis},
+                  envelope="deribit", parser=dvol),
     )
-    return {**row, "dvol": volatility}
+    row = {"dvol": volatility}
+    if curve is None:
+        return row
+    surface, index = curve
+    if index is None:
+        reads.errors[f"{label}/index"] = "missing_index"
+    else:
+        # The inverse perpetual references the same BTC/USD or ETH/USD index.
+        row.update(index_price=index, perpetual_index_price=index)
+    if not surface:
+        reads.errors[f"{label}/curve"] = "no_paired_expiry"
+        return row
+    row.update(expiry_utc=surface["expiry_utc"], atm_iv=surface["atm_iv"])
+    row["put_25d_iv"] = reads.parse(f"{label}/put_25d", lambda quotes: _wing_iv(quotes, -.25), surface["puts"])
+    row["call_25d_iv"] = reads.parse(f"{label}/call_25d", lambda quotes: _wing_iv(quotes, .25), surface["calls"])
+    if row["put_25d_iv"] is not None and row["call_25d_iv"] is not None:
+        row["skew_25d"] = row["put_25d_iv"] - row["call_25d_iv"]
+    return row
 
 
 async def _snapshots(clients, symbols, now, budget, pace, ratios):

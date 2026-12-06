@@ -27,6 +27,7 @@ class MarketFixture:
     def __init__(self, faults=None, symbols=SYMBOLS, now=NOW):
         self.faults = faults or {}
         self.symbols = symbols
+        self.now = now
         self.millis = int(now.timestamp() * 1000)
         self.calls = []
         self.transport = httpx.MockTransport(self.get)
@@ -63,29 +64,20 @@ class MarketFixture:
             if path.endswith("/takerlongshortRatio"):
                 return [{"buySellRatio": "1.45", "timestamp": self.millis - 900000}]
         if request.url.host == "www.deribit.com":
-            if path.endswith("/get_index_price"):
-                result = {"index_price": 99.9}
-            elif path.endswith("/ticker"):
-                result = {"index_price": 100.0}
-            elif path.endswith("/get_volatility_index_data"):
+            if path.endswith("/get_volatility_index_data"):
                 result = {"data": [[self.millis - 60000, 50, 55, 49, 54], [self.millis, 99, 99, 99, 99]]}
-            elif path.endswith("/get_instruments"):
+            elif path.endswith("/get_book_summary_by_currency"):
+                assert params["kind"] == "option"
+                dates = [self.now + timedelta(days=days) for days in (5, 15, 30, 40)]
+                calls = {85: 60, 90: 60, 100: 59, 110: 57, 115: 55}
+                puts = {85: 67, 90: 63, 100: 61, 110: 62, 115: 65}
                 result = [
-                    {"instrument_name": f"{params['currency']}-{days}D-{strike}-{side[0].upper()}",
-                     "strike": strike, "option_type": side, "expiration_timestamp": self.millis + days * 86_400_000}
-                    for days in (5, 15, 30, 40)
-                    for strike in (85, 90, 100, 110, 115)
-                    for side in ("call", "put")
+                    {"instrument_name": f"{params['currency']}-{date:%d%b%y}-{strike}-{side}".upper(),
+                     "mark_iv": iv, "underlying_price": 100, "underlying_index": "index_price"}
+                    for date in dates
+                    for side, ivs in (("C", calls), ("P", puts))
+                    for strike, iv in ivs.items()
                 ]
-            elif path.endswith("/get_order_book"):
-                name = params["instrument_name"]
-                assert "-30D-" in name
-                _, _, strike, side = name.split("-")
-                strike = int(strike)
-                calls = {85: (.9, 60), 90: (.78, 60), 100: (.5, 59), 110: (.30, 57), 115: (.20, 55)}
-                puts = {85: (-.20, 67), 90: (-.30, 63), 100: (-.5, 61), 110: (-.78, 62), 115: (-.9, 65)}
-                delta, iv = (calls if side == "C" else puts)[strike]
-                result = {"instrument_name": name, "mark_iv": iv, "greeks": {"delta": delta}, "underlying_price": 100}
             else:
                 raise AssertionError(path)
             return {"result": result}
@@ -151,12 +143,12 @@ def test_complete_markets_exact_math_and_batch_alignment(tmp_path):
     assert binance["open_interest_usd"] == 1990
     assert binance["bingx_vs_binance_mid_bps"] == pytest.approx((100 / 99 - 1) * 10_000)
     assert (binance["global_long_short_ratio"], binance["taker_buy_sell_ratio"]) == (1.25, 1.45)
-    assert (deribit["index_price"], deribit["perpetual_index_price"], deribit["dvol"]) == (99.9, 100, 54)
+    assert (deribit["index_price"], deribit["perpetual_index_price"], deribit["dvol"]) == (100, 100, 54)
     assert deribit["atm_iv"] == 60
-    assert deribit["put_25d_iv"] == pytest.approx(65)
-    assert deribit["call_25d_iv"] == pytest.approx(56)
-    assert deribit["skew_25d"] == pytest.approx(9)
-    assert deribit["expiry_utc"] == "2027-01-03T10:02:15+00:00"
+    assert deribit["put_25d_iv"] == pytest.approx(63.002319)
+    assert deribit["call_25d_iv"] == pytest.approx(55.827666)
+    assert deribit["skew_25d"] == pytest.approx(7.174653)
+    assert deribit["expiry_utc"] == "2027-01-03T08:00:00+00:00"
 
 
 def test_timeout_rate_limit_malformed_json_and_nan_preserve_other_fields(tmp_path):
@@ -177,7 +169,7 @@ def test_timeout_rate_limit_malformed_json_and_nan_preserve_other_fields(tmp_pat
     assert get_row(path, A, "BTC")["mark_price"] == 101
     assert get_row(path, B, "BTC")["bingx_vs_binance_mid_bps"] is None
     assert get_row(path, C, "ETH")["dvol"] is None
-    assert get_row(path, C, "ETH")["skew_25d"] == pytest.approx(9)
+    assert get_row(path, C, "ETH")["skew_25d"] == pytest.approx(7.174653)
     assert collector.status(path)["latest_missing_rate"] == .5
 
 
@@ -186,7 +178,7 @@ def test_slow_dvol_cannot_block_wings_at_network_deadline(tmp_path):
     market = MarketFixture({("www.deribit.com", "get_volatility_index_data", "ETH"): "slow"})
     result = run(path, market, budget=.10)
     assert result["errors"]["deribit/ETH/dvol"] == "timeout"
-    assert get_row(path, C, "ETH")["skew_25d"] == pytest.approx(9)
+    assert get_row(path, C, "ETH")["skew_25d"] == pytest.approx(7.174653)
 
 
 def test_same_quarter_retry_is_idempotent_and_wal_indexes_exist(tmp_path):

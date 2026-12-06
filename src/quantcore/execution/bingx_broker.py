@@ -7,6 +7,7 @@ import math
 import time
 from datetime import timedelta
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+from types import SimpleNamespace
 from typing import Any
 
 import ccxt
@@ -80,6 +81,37 @@ def _retry_read(call, *args, **kwargs):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
+
+
+def _preflight_key_permissions(exchange):
+    from quantcore.ops.live_runner import _key_permissions
+
+    query = getattr(exchange, "account_v1_private_get_account_apipermissions", None)
+    data = {}
+
+    def capture_permissions():
+        nonlocal data
+        raw = query()
+        if isinstance(raw, dict):
+            data = raw["data"] if isinstance(raw.get("data"), dict) else raw
+        return raw
+
+    # The shared normalizer drops non-boolean fields and legacy mixed-form metadata.
+    # Validate that evidence without a second request or a change to the read-only CLI.
+    source = exchange if query is None else SimpleNamespace(
+        account_v1_private_get_account_apipermissions=capture_permissions,
+        account_v1_private_get_account_apirestrictions=getattr(
+            exchange, "account_v1_private_get_account_apirestrictions", None,
+        ),
+    )
+    permissions = _key_permissions(source)
+    normalized = permissions if isinstance(permissions, dict) else {}
+    invalid_ip = any("ipRestrict" in evidence and evidence["ipRestrict"] is not True
+                     for evidence in (data, normalized))
+    requires_ip = "permissions" in data or "permissions" in normalized or isinstance(exchange, _CCXT_BINGX)
+    if invalid_ip or (requires_ip and normalized.get("ipRestrict") is not True):
+        raise PermissionError("BingX API key must have IP restriction enabled")
+    return permissions
 
 
 class BingXBroker(BrokerAdapter):
@@ -323,8 +355,6 @@ class BingXBroker(BrokerAdapter):
     ):
         if self.dry_run:
             return {"ok": True, "dry_run": True, "dynamic_min_notionals": {}}
-        from quantcore.ops.live_runner import _key_permissions
-
         try:
             offset = _retry_read(sync_bingx_time, self.exchange)
         except ValueError as exc:
@@ -335,7 +365,7 @@ class BingXBroker(BrokerAdapter):
         ):
             raise CanaryClockError("BingX clock skew or selected 4H bar still open at the venue")
         self._ensure_markets()
-        permissions = _retry_read(_key_permissions, self.exchange)
+        permissions = _retry_read(_preflight_key_permissions, self.exchange)
         if require_withdrawals_disabled and (
             not isinstance(permissions, dict) or permissions.get("enableWithdrawals") is not False
         ):

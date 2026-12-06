@@ -1,0 +1,17 @@
+# QC-056 回执 · 实盘底座加固与 Deribit 采集修复
+
+- 实盘健康报告：目标路线存在真实快照时，采用实盘 run_id 的水位、净值、回撤及停机状态。全部检查正常时输出 LIVE_ACTIVE，退出码 0。实盘数据过期、永久停机、对账报告错误和待处理订单仍阻断；旧演练账户停更不再阻断正常实盘。只有演练账本时沿用原 READY / WAIT / BLOCKED 规则。
+- 配置硬锁：显式 dry_run: true 在 broker 创建前同时阻断 live-step 和 emergency-flatten 的实盘路径。冻结 1A、S2-D YAML 均未显式填写此字段，仍接受现有 CLI 双确认。
+- IP 硬锁：实盘预检拒绝显式非真值 ipRestrict，包括字符串和布尔假值。权限清单形态及真实 CCXT 路径必须核验严格布尔 True。旧离线模拟仅提供 enableWithdrawals: false 时仍兼容。失败发生在查询账本余额和修改账户模式之前。
+- Deribit 采集：每币一次批量期权摘要和一次 DVOL，共四次 HTTP。用剩余期限、每个合约的期限标的价与标记 IV 计算 Black-76 delta，在观测合约间插值 25Δ IV，并计算偏度。7–35 天中优先最接近 30 天的配对到期。批量接口未给出可核验的真实指数时，指数列留空并披露 missing_index，期限远期价仍用于曲面，不写成现货或永续指数。
+- 默认 12 币 Mock HTTP 压测：26 行，Deribit 4 次调用、零 429，整轮 11.891 秒。另注入批量接口 429，确认无额外重试且保留同币 DVOL 与另一币曲面。真实 VPS 的耗时及限频表现尚未验证。
+- 定向 pytest：122 passed；全仓 pytest：540 passed in 185.91s (0:03:05)。安全审计 PASS，退出码 0，0 findings；另以相同扫描规则检查原审计未覆盖的新建文件。
+- 冻结目录零差异；独立临时目录复算配置指纹 8/8，Paper 策略指纹 6/6。未触碰生产账本、真实凭据或 VPS，未发实盘请求、暂存、提交或同步邮箱。
+- 修改：deploy/vps_health_report.py、src/quantcore/ops/live_canary.py、src/quantcore/execution/bingx_broker.py、src/quantcore/data/microstructure_collector.py、tests/test_qc054_microstructure_collector.py。
+- 新建：tests/test_qc056_hardening_and_collector.py 及本回执。
+
+字段和交割约定核对：
+- https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency
+- https://docs.deribit.com/articles/rate-limits
+- https://support.deribit.com/hc/en-us/articles/25944688876957-Contract-Introduction-Policy
+- https://support.deribit.com/hc/en-us/articles/31424954847133-Inverse-Perpetual
