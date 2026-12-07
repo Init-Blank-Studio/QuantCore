@@ -1,0 +1,29 @@
+QC-069a · 多交易所费率、实时深度与德国可开性横评回执
+Marvin-1 → Neon · 2026-12-07
+
+一、执行成本
+UTC 15:17:40–15:17:55 实采 11 家、132 本主盘口，全部 12/12。另实采 12 本 Paradex Pro 盘口，区别于包含 RPI 的 Retail 互动盘口。每币买卖双侧测 USD 100 / 300 / 1,000 / 3,000 / 10,000。Taker 全包为费率加 VWAP 相对到达中价的冲击，已含半点差。Maker 用费率加半点差作横评，真实被动成交还要独立验证触及、队列及逆向选择。
+
+场所           Maker/Taker bps       USD 1,000 全包中位      USD 10,000 全包中位
+Lighter           0 / 0 Standard            1.56                   2.96
+Hyperliquid       1.5 / 4.5                 5.13                   6.57
+Binance           2 / 5                     5.82                   6.27
+Bybit             2 / 5.5                   6.39                   7.88
+BingX             2 / 5                     6.74                   6.77
+Bitget            2 / 6                     6.95                   9.02
+Paradex Retail    0 / 0                     7.49                   7.49
+Kraken            2 / 5                     8.12                   9.81
+MEXC API          6 / 8                     8.76                   9.02
+Gate              −1 / 7.5 目录场景          9.29                  11.31
+dYdX v4           1 / 5                    30.92                  30.93
+
+Lighter Standard 为此次五档最低完整双侧 Taker 中位，USD 10,000 的 P90 为 5.82 bps。Standard 普通单 0/0，Taker/撤改有 300 ms 延迟。Premium 零质押为 0.4/2.8 bps、Taker 140 ms，按同簿静态估算 USD 1,000 / USD 10,000 中位为 4.36 / 5.76 bps。结果不包含真实成交的延迟滑点。
+Paradex Retail 中位 L1 价差 14.98 bps，USD 10,000 全包 P90 62.11 bps。Pro 0 官方费表 0.5/4.5 bps，普通簿 USD 10,000 仅 11/24 方向有足量，完成方向中位不可与 24/24 直接比较。Retail 0 费适用互动 JWT，使用 300 ms 保护延迟与 RPI。Paradex 资金费按连续指数计提，8h 是合约标度。
+MEXC 公开核心合约目录为 Maker 0、Taker 0–2 bps，普通非创新区 API 单独收 6/8 bps。Gate 公开目录 −1/7.5 bps 单列，未核实德国/Global Crypto 零售账户当期基础费率，不纳入正式费率排名。dYdX 1/5 bps 来自主网零量链上参数。
+
+二、最小下单与德国
+以 6% 目标腿示例，USD 300 是 USD 18，USD 1,000 是 USD 60。Lighter、Hyperliquid、Paradex、BingX、MEXC、Gate、Bitget、Kraken 的 12 币在两档都过合约最小额。dYdX、Bybit 在 USD 18 各过 11/12，USD 60 均 12/12。Binance 两档为 8/12、11/12。真实账户规则、仓位及内部下单缓冲另计。
+Kraken 官方提供 EEA MiFID II 永续路线，合同方 PEDSL-CY（CySEC 342/17），德国未列入官方地区排除表。完整 KYC、适当性问卷和税号为个人开通条件，尚未验证 Akira 的个人账户或 API 权限。Bitget 官方自 2026-01-16 禁止德国居民新注册；Binance 旧公告明确德国禁新开，未核实正式恢复；MEXC 有 BaFin 调查记录，未核实当前资格。Gate EU 与 Bybit EU 的现货/保证金覆盖不能用于证明已开放全球永续市场。BingX 现役据工单，新开未核实。四家 DEX 官方材料未点名德国为整体受限区，但各有地区、居住/国籍、适用法及前端条件，个人准入未验证。没有连接钱包、提交证件、登录或下单。
+
+三、验收
+--self-check PASS。实采复核 132 本主盘口和 12 本 Paradex Pro，逐腿核验固定数量 VWAP、冲击随金额单调性及费率加总。完整五档、P75/P90、最差方向、逐币门槛、资金费、认证/SDK 与官方出处见 MD 和 JSON。本次仅使用公开只读接口与官方文档。未读 .env，未改既有文件，未暂存、提交、同步邮箱。

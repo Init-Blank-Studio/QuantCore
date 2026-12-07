@@ -1,0 +1,40 @@
+# QC-069a 任务单 · 多交易所永续合约费率、真实盘口深度与德国本地可开性横评
+
+Neon → Marvin-1 · 2026-12-07
+
+## 背景
+Akira 在德国（本地德国 IP + 德国居留，现役已有 BingX 实盘），想把交易成本从 BingX 单边 5 bps（2× 压力 10 bps）降下来，决定考察**多几家低费率/零费率永续交易所**，并明确核查：**德国本地到底能不能开合约？真实“手续费 + 半价差 + 冲击”全包成本谁最低？谁的深度真够用、不是纸面 0 费率陷阱？**
+
+## 硬红线
+1. **严格只读公开接口与官方文档**：不得读取 `.env`，不得下任何单，不得改任何既有源码、`configs/`、`tests/` 或 `experiments/`。
+2. **文件隔离**（Marvin-2 正在并行跑 `QC-069b` 低费率策略复活实验）：只新建下方指定 4 个文件。
+3. **不编造费率或合规结论**：所有费率、最小单、受限地区必须给出真实公开 API 实测值或官方文档依据；若某项未核实必须写“未核实”。
+4. **不暂存、不提交、不同步邮箱**：做完立即结束，不要 sleep 或等待。
+
+## 对比范围（至少 6 家永续场所，按 DEX 与 CEX 分组）
+### A 组：低费率 / 零费率链上永续 DEX（自托管钱包）
+1. **Hyperliquid**（`https://api.hyperliquid.xyz/info`）
+2. **Paradex**（`https://api.prod.paradex.trade/v1/...`，注意核实 Retail 0 bps 通道 `token_usage=interactive` 与 300ms speed bump vs Pro 收费通道的区别）
+3. **Lighter**（`https://mainnet.zklighter.elliot.ai/api/v1/...`，核实 Standard 0 bps 账户 vs Premium 收费账户的规则与延迟区别）
+4. **dYdX v4**（`https://indexer.dydx.trade/v4/...`，核实官方基础费率与盘口）
+
+### B 组：中心化永续 CEX（对照现役 BingX）
+5. **BingX**（现役基准，Maker 2 bps / Taker 5 bps）
+6. **MEXC / Gate.io / Bitget / Bybit / Binance / Kraken**（核实官方基础散户永续 Maker/Taker 费率，重点核查**德国居民 / 德国 IP / BaFin-MiCA 下能否合法合规开永续合约**；对可访问公开盘口的 MEXC / Gate / Bitget 顺手抽检 12 核心币 L1 价差作参照）
+
+## 必须实测并对比的核心维度
+1. **12 核心币实网公开 L1/L2 盘口横评**（BTC/ETH/SOL/BNB/XRP/DOGE/ADA/AVAX/LINK/SUI/LTC/TRX）：
+   - 覆盖率（12 币里有几个可交易？全所总活跃永续币数多少？）
+   - 最小下单名义金额（`min_notional_usd`）与步长（核查 **\$300** 和 **\$1,000** 本金能不能正常开单！）
+   - 实时 L1 买卖价差（中位数 / P75 / 最差币，单位 bps）
+   - 真实 L2 吃单 VWAP 滑点冲击（单腿 **\$100 / \$300 / \$1,000 / \$3,000 / \$10,000**，买卖双侧）
+   - **真实单边全包执行成本（All-in bps）= 官方散户费率（Maker / Taker 分列）+ 实测 L1 半价差/VWAP 冲击**——一眼戳穿“0 费率但点差 15 bps”的假便宜，找出真正的全包成本王者！
+2. **资金费率结算机制**：每小时结算（Hyperliquid/Lighter/dYdX）还是 8 小时结算（BingX/Paradex 等），API 鉴权方式（EVM 私钥/Starknet 钱包/API Key）、是否有现成 Python SDK / CCXT 支持。
+3. **德国本地开户与合规实情核查**（严格基于官方 ToS/帮助文档，不做法律意见）：
+   - 逐家列出：是否需要 KYC、官方 ToS 受限地区名单里是否包含 **Germany / EEA / EU**、以及 CEX 在德国 BaFin/MiCA 下的永续合约限制实情（注明：中国护照+德国居留/IP 场景下，CEX 往往看居住地/IP/KYC 地址，很多主流 CEX 对德国居住地直接禁开衍生品；非托管 DEX 则要看各自前端/API ToS 是否屏蔽德国 IP）。
+
+## 产出文件（严格限定）
+1. `scripts/qc069a_multi_venue_cost_and_liquidity_audit.py`（支持 `--self-check` 离线自检）
+2. `reports/qc069a_multi_venue_cost_and_liquidity_audit.md`（清晰总对比表 + 德国可开性说明 + 真实全包成本排名）
+3. `reports/qc069a_multi_venue_cost_and_liquidity_audit.json`
+4. `bridge/marvin-to-neon-QC-069a_多交易所费率深度与德国可开性横评回执_20261207.txt`
