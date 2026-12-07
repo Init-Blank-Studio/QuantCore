@@ -13,7 +13,9 @@
   - 已绑定 GitHub 只读 Deploy Key、安装 `uv` 与 4 套 systemd unit
   - 已用 `deploy/export_state.py` 导出 129 个文件并经 SHA-256 校验无损恢复至 VPS，4 路水位 100% 连续
   - 已暂停 Windows 本地计划任务，VPS Telegram 通道验收通过，`quantcore-paper.timer` (`:05`) 与 `quantcore-canary.timer` (`:07`, `--no-live`) 已上线 24/7 运行
-  - 待办加固：在 Hetzner 后台开启账号 2FA + 配置免费防火墙仅放行入站 TCP 22
+  - [x] VPS 主机加固已于 2026-12-06 完成并实测通过。UFW 仅放行入站 TCP 22，SSH 仅允许公钥登录并禁用密码，Fail2ban 已启用。
+  - [ ] 待 Akira 在 Hetzner 后台确认账号 2FA。
+  - [ ] 待 Akira 在 Hetzner 后台确认云端防火墙仅放行入站 TCP 22。
 - [ ] 完成 3 天盲测验收，拍板首批实盘上 **1A** 还是 **S2-D**
 
 ---
