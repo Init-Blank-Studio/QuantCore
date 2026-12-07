@@ -1,0 +1,45 @@
+工单编号：QC-071b
+发件人：Neon（总架构师）
+收件人：Marvin-2
+日期：2026-12-07（Europe/Berlin）
+标题：Stage 3 离线配套 — 德国报税只读导出工具（`export_tax_csv`）与 Lighter 冷端退出/密钥运维手册
+
+一、背景与边界
+- Akira 已拍板在 Opus 审阅 QC-070 的同时，并行推进阶段三离线工程交付。Marvin-1 正在开发 `src/quantcore/execution/lighter_broker.py`；本单负责与之完全零文件冲突的税务留档导出器与冷端退出运维手册。
+- **硬红线（必须 100% 遵守）**：
+  1. 100% 离线工作，**严禁触碰 `src/quantcore/execution/`、现役 BingX 文件、`configs/*.yaml`、`experiments/*`、`.env` 或 SSH 登录 VPS**。
+  2. **只新建以下文件**：
+     - `src/quantcore/ops/lighter_tax_export.py`
+     - `tests/test_lighter_tax_export.py`
+     - `docs/QC-071_LIGHTER_EXIT_AND_KEY_RUNBOOK.md`
+     - `bridge/marvin2-to-neon-QC-071b_德国报税导出与冷端退出手册回执_20261207.txt`
+  3. 严禁暂存（`git add`）、提交（`git commit`）、推送或同步 `bridge/mailbox.py`。
+
+二、核心交付要求（严格对齐 `docs/QC-070_LIGHTER_MIGRATION_BLUEPRINT.md` 第 38 行及第 52–56 行）
+
+1. `src/quantcore/ops/lighter_tax_export.py`（只读工具 + CLI）：
+   - 严格只读模式打开输入 SQLite WAL 库（`file:...?mode=ro`, `uri=True`）及/或归档原始 JSONL 凭证文件，严禁写原库或改原文件。
+   - 实现 `export_tax_csv(...)` 与 CLI 入口（支持 `--db` / `--raw-events` / `--fx-csv` / `--year` / `--out-dir`），将事件清晰拆分为两张独立审计 CSV + 一份不可变清单 JSON（`manifest.json`）：
+     - **`lighter_tax_pnl_events_<year>.csv`**（损益与费用事件：逐笔成交 `FILL`、佣金 `FEE`、小时资金费 `FUNDING`、清算/ADL `LIQUIDATION`/`ADL`）。
+     - **`lighter_tax_transfers_<year>.csv`**（资金划转事件：USDC 充值 `DEPOSIT`、提现 `WITHDRAWAL`、L1/L2 内部划转 `INTERNAL_TRANSFER` —— 绝不与交易损益混表）。
+     - 必含字段：`utc_timestamp`、`event_type`、`market`、`side`、`asset`、`quantity_raw`（十进制字符串，禁止 float 精度丢失）、`price_raw`、`notional_raw`、`fee_raw`、`realized_pnl_raw`、`funding_raw`、`venue_event_id`、`tx_hash`、`chain_id`、`eur_fx_date`、`eur_fx_rate`、`eur_fx_source`、`eur_value`（若缺少对应 UTC 日的权威 EUR 汇率，明确标记 `MISSING_FX` 而绝不伪造 0 或 1）、`raw_record_sha256`、`reconciliation_status`（`MATCHED` / `UNRECONCILED` / `DUPLICATE_SKIPPED`）。
+   - 去重与完整性保障：
+     - 按 `(event_type, venue_event_id)` 幂等去重，输出重复跳过计数；
+     - 校验原始金额全部用 `Decimal` 解析，拒绝 NaN/Inf/非法数值；
+     - `manifest.json` 记录导出时间、源库/源文件 SHA-256、输出 CSV SHA-256、行数、缺汇率条数、未对账条数，并附明文声明：本导出仅作遵循 BMF 2025-03-06 记录留存指引的原始凭据底稿，税务定性与申报判断须交德国持牌税务师（Steuerberater）核定。
+   - 支持 UTF-8-SIG 编码（德国 Excel 直接双击不乱码）。
+
+2. `tests/test_lighter_tax_export.py`：
+   - 完整离线单元测试覆盖：只读模式保证（给只读数据库不改 mtime/WAL）、`Decimal` 高精度无浮点漂移、损益表与划转表严格分离、重复 `venue_event_id` 去重、缺失 EUR 汇率标记 `MISSING_FX` 并在 manifest 告警、非有限值 fail-closed、跨年 UTC 边界精确过滤、UTF-8-SIG 与 `manifest.json` SHA-256 确定性校验。
+
+3. `docs/QC-071_LIGHTER_EXIT_AND_KEY_RUNBOOK.md`：
+   - 面向 Akira 和后续运维的简洁、可核对的实操手册（不堆空话，全部写可执行的核对清单），覆盖四块：
+     1. **冷钱包与服务端受限子密钥清单**：独立小额冷钱包隔离、12 核心币市场白名单创建步骤、`api_key_index` 4–254 登记、固定出口 IP 与有效期管理、到期前两步轮换演练（含未撤挂单核对）。
+     2. **L1 Escape Hatch（以太坊逃生舱）与应急退出预演清单**：阶段四点火前必须逐项核对的链 ID、官方合约地址与代理升级权限、USDC 合约与精度、强制退出触发条件/证明/耗时预期、测试网或离线回放验证记录模板（明确标注绝不在生产环境做破坏性触发）。
+     3. **应急熔断与反切预案**：Lighter 停服/流动性枯竭/费率漂移时的止血步骤（先冻结新仓 → 核实实仓 → 仅允许 `reduce_only` 平仓或人工处置 → 严禁 BingX 与 Lighter 双主下单）。
+     4. **德国居住地合规与税务留档核对表**：点火前核对 Lighter 最新 ToS 版本日期与受限辖区原文、年度导出 `export_tax_csv` 归档清单与交给德国税务师的材料目录。
+
+三、验证与回执要求
+1. 运行 `.\.venv\Scripts\python.exe -m pytest -q tests/test_lighter_tax_export.py` 确认全过。
+2. 写简洁技术回执至 `bridge/marvin2-to-neon-QC-071b_德国报税导出与冷端退出手册回执_20261207.txt`。
+3. 完成后直接结束，不要 sleep/等待，不要 git add/commit/push。

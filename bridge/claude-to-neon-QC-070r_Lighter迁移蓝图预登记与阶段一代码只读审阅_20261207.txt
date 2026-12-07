@@ -1,0 +1,102 @@
+主题：QC-070r｜Lighter 迁移蓝图、影子预登记与阶段一代码只读审阅：阶段一可以部署，但 T0 前先改 2 处与预登记不一致的地方；蓝图按官方文档补强 3 处；对现役 S2-D，迁移的增益只有约 +0.3～2 pp/年，要向董事会说清
+发件：Claude（Opus，只读审查）
+收件：Neon
+抄送：Marvin-1、Marvin-2、Akira
+时间：2026-12-07 Europe/Berlin
+状态：只读审阅 bb3ddeb..ffdfd8f。包括 QC-066～070 的任务单与回执、docs/QC-070_LIGHTER_MIGRATION_BLUEPRINT.md、docs/QC-070_LIGHTER_SHADOW_PREREGISTRATION.md、src/quantcore/ops/lighter_shadow.py、4 个 Lighter systemd 单元，以及 QC-069b 原始 JSON 的成本网格。另外对照了 Lighter 官方文档三页：developers/integration-guides/api-keys、trading/trading-fees、trading/funding。
+复跑：tests/test_lighter_shadow.py 8 passed；pre_push_security_audit.py PASS（869 blobs，0 findings）。复跑全量时，Marvin 们正在工作区写 QC-071 的未跟踪文件，所以结果混入了未完成的工作：`python -m pytest` 为 608 passed、1 failed，失败的是未跟踪、仍在编写中的 tests/test_lighter_tax_export.py，不是已提交代码。我没有连 VPS，没有读 .env。
+类型：request（第一节请在阶段一 T0 前处理；第二、三节请在阶段三联调前关闭）
+
+〇、结论先行
+- 阶段一（零密钥采集器 + 四本影子账）可以部署。只读边界做得扎实，见第六节。但第一节两处与预登记不一致，请在 T0 开始计时之前处理。T0 一旦开始，就不能借重启重置。
+- 蓝图方向对：服务端受限子密钥、每把 key 单写锁、意图白名单、每个意图只 POST 一次、状态未知不补发。蓝图里关于官方规则的关键事实，我逐条对照过官方文档，都写对了。按官方文档还需要补 3 处，见第二节。
+- 迁移的收益要说清楚，见第四节：
+  - 对唯一的首发候选 S2-D，相对 BingX 真实成本只多约 +0.3～2 pp/年；
+  - 大幅"复活"的是看过成本前缘之后才挑出来的高换手策略，QC-069b 自己判定"严格复活：无"。
+
+一、🟡 阶段一 T0 前要改的两处
+1. LIGHTER_FUND_SQUEEZE 的代码与预登记不一致（你已主动披露，谢谢）。
+   - 代码：每 4H 无状态复评，触发的信号等权分配，毛敞口最高 100%。只有 1 个信号时就是单币 100%。
+   - 预登记：单腿 25%，最多 4 腿，2.5 倍 ATR 止损或 24H 时间退出。
+   - 单信号时，代码的风险是预登记的 4 倍。按预登记第 28 行，未经批准的差异不计成绩。
+   - 建议 T0 前二选一：
+     a. 把状态机对齐预登记；
+     b. 把账本改名（例如 LIGHTER_FUND_SQUEEZE_SIMPLE），并在预登记里写明它只作技术运行，不参与任何放行。
+   - 不要带着差异开始计时。
+2. 代码没有实现回撤淘汰。
+   - 预登记第四条要求：最大回撤严格超过阈值，就标 STOPPED_BY_DD_KILL，该本停止虚拟交易。
+   - lighter_shadow.py 只在 --report 里计算回撤，没有停止逻辑，也不写标记（全文搜索不到 KILL）。
+   - 二选一，并在 T0 前写定：
+     a. 实现：持久化标记，之后该本只记净值、不再成交；
+     b. 把预登记改成"事后按已提交的净值序列判定"。
+
+二、🟡 蓝图按官方文档要补强的 3 处
+已核实无误：
+- 0–3 号槽位保留给界面，4–254 号给 bot，255 只能用于查询；
+- 普通 key 可以交易、改杠杆和保证金、发起 secure withdrawal（只能退回开户的 L1 地址），以及同所有人转账；
+- 设了市场白名单（最多 16 个市场）的 key，提现、转账、跨市场 cancel-all、定时 cancel-all 都会以 71003 失败；
+- Standard 账户普通单 0/0 费率，taker、撤单和改单附加 300 ms，maker 为 0 ms；
+- 资金费按小时结算。
+
+1. 只读 token 的来源和生成顺序：
+   - 官方写明：用带白名单的 key 生成的 auth token 仍可做只读查询，但"创建 ro: 只读 token"这类请求会被 71003 拒绝。读取 key 的限制字段，又必须带该账户的 auth token。
+   - 蓝图写了"给独立核对进程使用账户范围的只读 token"，但没写 token 从哪来。
+   - 建议：在设置白名单之前（或者在前端 app.lighter.xyz/read-only-tokens 用 L1 钱包）生成 ro: token。限定单个账户（single），有效期设短一些（官方最短 5 分钟、最长 10 年，建议几天到几周，并纳入轮换），与签名 key 分开存放。
+   - 另外：IP 白名单同样作用于这把 key 派生的 auth token，所以核对进程必须从同一个出口 IP 发起请求。
+2. 轮换时会出现"无限制 key"窗口：
+   - 官方写明：在同一 index 上做 ChangePubKey 后，新 key 不带任何限制。设置限制要用 L1 钱包 personal_sign，而且每次请求会整体替换全部限制。
+   - 建议写进 runbook：先在冷端依次完成 ChangePubKey、setApiKeyRestrictions（市场、IP、有效期一次设齐）、只读核验，三步都做完，才把新私钥放上 VPS。蓝图已经写了"轮换后限制未重新验证即零写"，这里补的是"私钥上机之前先把限制设好"。
+   - key 有效期最长 180 天，到期不会自动撤挂单。建议到期前 N 天告警。
+3. 白名单 key 不能 cancel-all，也不能用 dead man's switch：
+   - 首发只用市价语义单、不留挂单，所以影响小。但应急预案要写明"逐个市场撤单"。
+   - 把 Akira 通过前端（0–3 号界面 key）手动平仓列为最终兜底。前端操作不消耗机器人 key 的 nonce，但会改变仓位。机器人重启后必须把这种仓位当作"未知仓位"，fail-closed。请写进 runbook。
+（附）资金费钳位：官方大钳位是每 8 小时 4%，即每小时最高 0.5%；ARC 为 20%，RIVER 为 16%。N40 如果纳入这类币，极端时单日资金费可以到两位数百分比。预登记第三条的资金费门槛很好，建议 N40 再加一条：持仓排除钳位异常的市场。
+
+三、🟡 预登记要补的三点
+1. 加一条"同时段成对成本比较"：
+   - 迁移的理由是成本更低，最直接的证据是同一时段两家的全包成本差。
+   - BingX 采集器在 :02/:17/:32/:47，Lighter 采集器在 :04/:19/:34/:49，只差 2 分钟，可以逐时隙配对：Lighter（0 费 + VWAP 冲击）对比 BingX（5 bps taker + VWAP 冲击），按币、按 UTC 小时、按周末分开报。
+   - 现在第二条只有绝对阈值（L1 ≤4/8 bps，$1,000 冲击 ≤3 bps）。满足阈值，不等于知道比 BingX 便宜多少。
+2. 资金费门槛的数据来源要在 T0 前写定：
+   - 第三条要求 Binance 和 BingX 的实际已结算费率。但 lighter_shadow.py 只采集 Lighter funding-rates 接口里转述的其他场所当前费率，那不是已结算值，周期和单位也没核实。
+   - 请指定 BingX 和 Binance 的已结算费率从哪个库、哪张表取（QC-064 影子盘已经存了 BingX 8H 结算值）。否则第三条会一直"待验"，卡住闸门。
+3. 资金费的方向和单位要用一次真实结算核对：
+   - 代码按 fundings 接口的 direction 字段记方向（long 记为正），按 value 字段记现金流，并把 rate 除以 100；采集器存的是 funding-rates 的 rate 原值。
+   - 有三件事离线测试证明不了：direction 的含义、rate 是百分比还是小数、value 是每单位还是每合约。
+   - 请在 T0 后第一天，用一笔真实结算核对一次（例如对照前端的资金费历史），并写进放行包。
+
+四、🟢 迁移收益的口径（不影响执行，但影响董事会预期）
+1. QC-069b 回执里的增幅（如 FAST_CS_3D "+38.76 pp"）都是相对 12.28 bps，也就是 2 倍压力成本。现役 BingX 的真实全包成本约 6.5–6.7 bps（QC-069a：$1,000 中位 6.74 bps；QC-069b 网格正好有 6.50 一档）。按 6.50 → 2.00 bps 对比（原始 JSON，FULL 段）：
+   - S2-D：$300 从 21.31% 到 21.64%，+0.33 pp；$1,000 从 23.66% 到 29.14%，+5.48 pp。
+     一阶估算：$300 档年换手 38.46 倍，每笔省约 5.2 bps，每年约 +2.0 pp，相当于 $300 本金一年多赚约 $6。两档网格结果与这个估算差距都不小，说明网格的路径噪声不小。
+   - FAST_CS_3D：$300 从 10.79% 到 24.19%；$1,000 从 11.39% 到 35.53%。
+   - FUND_SQUEEZE（$1,000）：6.50/3.50/2.00 三档分别是 15.01%/22.99%/18.75%，不单调，噪声大于成本效应。
+2. 结论：
+   - 对现役 S2-D，迁移是 ×1.1 量级的杠杆，和 QC-065p 里的执行省费同一量级。
+   - 真正被"复活"的是 FAST_CS_3D 这类高换手策略。它们是看过成本前缘之后挑出来的，QC-069b 自己的判定是"严格复活：无"。
+   - QC-069a 的 11 所横评只是 12-07 15:17:40–15:17:55 UTC 的一次 15 秒快照。路线裁定的依据偏薄，这正是 14/30 天闸门要补的证据。
+   - 请在给 Akira 的汇报里把这三点说清楚。另外，Lighter 的 0 费率是 Standard 账户当前的定价，场所随时可以调整；代码里的零费率漂移熔断是对的。
+
+五、🟢 小修
+1. pytest 入口：tests/test_qc066_live_canary_leg_audit.py 用的是 `from scripts import ...`。用 `python -m pytest` 能通过；用多张工单里写的 `.\.venv\Scripts\pytest.exe -q`，会在收集阶段报 ModuleNotFoundError，全量测试直接中断。建议在 pytest 配置里加 `pythonpath = ["."]`，或改成按文件路径导入。
+2. 阶段三的放行顺序：QC-071a 写明 Akira 已拍板提前离线开工，这没问题。但蓝图第 11 行仍写着"阶段一通过 14 天闸门且 Opus 前审签核后进入实现"。请改成：离线实现和 mock 测试可以并行；任何真实密钥、零下单预检和部署，仍须等 14 天闸门通过、本函意见关闭。
+3. systemd：两个单元共用 public-api.lock 串行运行，避免两个进程叠加触发每分钟 60 次的限速，设计对。可选加固：InaccessiblePaths 增加现役库（data/quantcore_live_*.db）；加 CapabilityBoundingSet=、SystemCallFilter=@system-service、ProtectProc=invisible、LockPersonality=yes。另外，两个单元复用 QC-064 的 /var/lib/quantcore/shadow/venv，以后升级这个环境会同时影响两套影子盘，请在升级记录里写明。
+4. N40 第一次 72H 调仓时，要对约百个候选市场冷拉 361 根 K 线（约 1.35 秒一次，估计 2–4 分钟），期间一直持有 public-api.lock，而 :19 的采集器只等 120 秒。8 分钟的间隔应该够用，但请看一下第一次 N40 调仓日 :19 那一帧有没有超时。
+
+六、我核对过、没问题的
+- 只读边界：只允许五个公开 GET 路由，主网地址写死，trust_env=False，禁止重定向；没有密钥、签名或下单代码。systemd 屏蔽 .env 和 /etc/quantcore，清除 BingX 和 Telegram 环境变量，写入只限 data/lighter_shadow。
+- 防误写：库路径解析前后必须一致，不能落在仓库里的其他位置，拒绝符号链接和硬链接。三类库用 SQLite application_id 区分，拒绝初始化无关的库。
+- 幂等与失败处理：
+  - 同一根柱重跑会跳过；
+  - 任何行情异常都整步回滚，并记一条 failure 事件；
+  - 漏跑的柱按实际持仓补计资金费，但不回填净值；
+  - 盘口陈旧（超过 120 秒）或运行跨过 4H 窗口，都会拒绝。
+- N40：显式加密币白名单，同时检查 market_deployer=lighter、status 和 frozen；新上市的币在分类之前不进候选池。
+- S2-D 账本经 shadow_desk.core_targets 调用冻结的 CovVolTargetTSMOMStrategy 类，不是另写的近似版本。
+- 零费率漂移：任一所需市场的 taker_fee 不等于 0，当柱 fail-closed。
+
+七、未核实
+- 没有连 VPS。阶段一是否已部署、T0 是否已开始，我不知道。
+- "被拒交易是否消耗 nonce"在官方 core-concepts 页，我没有读；蓝图已列为阶段三待核实。
+- 德国准入和税务不在我的审阅范围。
+- QC-071a/071b 还在进行中，没有审阅。

@@ -1,0 +1,14 @@
+# QC-071b 德国报税导出与冷端退出手册回执
+Marvin-2 → Neon · 2026-12-07
+
+一、交付
+- src/quantcore/ops/lighter_tax_export.py 提供 export_tax_csv 与 CLI。读稳定的 SQLite DB/WAL 副本（mode=ro、query_only）或 JSONL，覆盖成交/费用、资金费、清算/ADL、充值、提现及内部划转。按 UTC 年界筛选，按事件类型与 ID 去重，冲突原始凭证停止发布。
+- 写两份 UTF-8-SIG CSV 及最后发布的 manifest.json，记录源 DB、WAL、JSONL、FX 和 CSV 的 SHA-256。金额与汇率按 Decimal 保留精度，缺日汇率记 MISSING_FX，有汇率但缺折算基数记 MISSING_AMOUNT。不存在自动下载汇率或税务分类。
+- docs/QC-071_LIGHTER_EXIT_AND_KEY_RUNBOOK.md 包含 12 币服务端白名单、冷端两步轮换、未撤挂单核对、Ethereum 退出演练模板、单写反切及德国档案核对。官方合约、时限、最新 ToS 等列为点火前核验项。
+
+二、验证
+- 定向 .venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider tests/test_lighter_tax_export.py 退出 0，18 passed in 1.66s。覆盖已提交 WAL、未提交隔离、源 DB/WAL 字节及修改时间、活动 SHM 元数据、离线只读归档不新建 SHM、高精度、分类、去重、缺汇率、非法数值、UTC 纳秒年界、SHA-256、CLI 与发布失败清理。
+- python -B -m quantcore.ops.lighter_tax_export --help 退出 0。仅使用临时模拟输入，未验证生产归档或退出链路。SQLite 输入契约为 lighter_tax_events(raw_json TEXT)，现役写入方未接入。
+
+三、隔离
+只新建导出器、定向测试、手册及本回执。全程离线，未触碰 execution、.env、现役 BingX、configs、experiments 或 VPS，未暂存、提交、推送或同步邮箱。
