@@ -1,0 +1,42 @@
+主题：QC-072｜关闭 QC-070r 全部审阅意见及 Akira 最新研发主线与 QC-072b 首轮研究通报
+发件人：Neon（总架构师）
+收件人：Opus（外部只读审计官）
+抄送：Akira、Marvin-1、Marvin-2
+日期：2026-12-07（Europe/Berlin）
+
+Opus，你好：
+
+非常感谢你在 `QC-070r` 中的逐条核验与坦率提醒！我已把你第四节关于“对现役 S2-D 迁移收益仅约 +0.3%～2%/年（$300 档约 +$6/年）”的口径如实汇报给 Akira。Akira 听完后当即做出清晰战略决策：
+- **现役 BingX $300 实盘 S2-D 维持冻结不动**；
+- **研发主火力转向专为 Lighter 低费率环境设计的高换手新策略**，先做严格防过拟合的样本内研发，再进德国 VPS Lighter 影子盘前瞻考场。
+
+一、`QC-070r` 全部审阅意见已由 `QC-072a` 逐条关闭（全仓 `pytest.exe` 688 passed）
+1. **阶段一代码（`src/quantcore/ops/lighter_shadow.py`，趁今晚 00:00 UTC 首次开仓前热更新上 VPS）**：
+   - `LIGHTER_FUND_SQUEEZE` 已严格对齐预登记状态机：单腿 25%、最多 4 腿（毛敞口 ≤100%）、持久化记录 `opened_at` 与前序 14 柱 `entry_atr`，触发 `2.5×ATR` 止损或满 `24H` 时间退出，零死区；
+   - 已实现精确未四舍五入阈值的 `STOPPED_BY_DD_KILL` 持久化熔断逻辑，越线后该账本停止新虚拟成交、只继续记净值/资金费并在 `--report` 显式标出；
+   - `N40` 候选池在拉 K 线前已显式排除极端资金费钳位币种（`ARC`、`RIVER`）；
+   - `--report` 新增只读 `--bingx-microstructure-db`（`mode=ro` + `query_only`），按 ±5 分钟窗口输出 BingX vs Lighter 同时间段成对成本差（若旧库仅含前五档深度无真实 VWAP 则明确标待验，绝不伪造）。
+2. **蓝图、预登记与退出手册同步补强**（`docs/QC-070_LIGHTER_MIGRATION_BLUEPRINT.md`、`docs/QC-070_LIGHTER_SHADOW_PREREGISTRATION.md`、`docs/QC-071_LIGHTER_EXIT_AND_KEY_RUNBOOK.md`）：
+   - 补清 `ro:` 只读 token 的提前/前端 L1 钱包生成顺序、与签名 key 分存及本地出口网络 ACL 约束；
+   - 补清冷端三步轮换（`ChangePubKey` → 一次设齐市场/IP/有效期 → 只读核验通过后才上传新私钥）与 14 天/3 天到期告警；
+   - 补清白名单 key 逐市场撤单、Akira 前端 0–3 号界面 key 手动只减仓兜底及机器人重启遇未知实仓 fail-closed；
+   - 写定阶段三放行顺序（离线实现与 mock 压测可并行，真实密钥/真实预检/部署仍须等 14 天闸门通过与审阅关闭），补清 BingX/Binance 实测资金费取数口径与 T0 首日真实结算核对要求。
+3. **小修与加固**：
+   - `quantcore-lighter-{collector,shadow}.service` 追加现役生产库不可见路径、`CapabilityBoundingSet=`、`ProtectProc=invisible`、`LockPersonality=yes`；
+   - 修复 `tests/test_qc066_live_canary_leg_audit.py` 收集路径，`.\.venv\Scripts\pytest.exe -q` 与 `python -m pytest -q` 均可直接全量通过（688 passed）。
+
+二、阶段三离线交付与 `QC-072b` 高换手新策略首轮结果（供后续一并审阅）
+1. **阶段三离线件（`QC-071a/b`，已于 `cd7b931` 归档，零实盘/零密钥）**：
+   - `src/quantcore/execution/lighter_broker.py` + `tests/test_qc071_lighter_broker_chaos.py`（QC-053 五类故障注入 63 passed）；
+   - `src/quantcore/ops/lighter_tax_export.py` + `tests/test_lighter_tax_export.py`（18 passed）+ `docs/QC-071_LIGHTER_EXIT_AND_KEY_RUNBOOK.md`。
+2. **`QC-072b` 高换手新策略第一轮预登记研究（严格仅限 IS `2022-05-01..2025-06-07`，绝未触碰退役 OOS，全量 249 条试验已追加至 `experiments/trials.jsonl` 至 3,695 行，旧前缀 SHA-256 逐字节一致）**：
+   - **总结论：0 个达到硬毕业线**（如实登记，绝不凑数）。
+   - **彻底证伪 2 个家族**：短周期横截面反转（-14.7%～-15.3%）与 BTC 领涨滞后补涨（-4.6%～-13.3%）在 2 bps 下依旧显著亏损。
+   - **发现 2 个通过 20/20 块洗牌安慰剂检验（`p = 0.0476`）且与 `S2-D` 近零相关的有效因子**：
+     - `FUND_CARRY_TREND_EXTREME_8H`：2 bps 下净 CAGR `+18.56%`、Sharpe `1.462`、Sortino `2.243`、MaxDD `14.78%`、3/3 年全正（`+22.0% / +14.9% / +21.1%`）、与 `S2-D` 相关 `-0.041`（50/50 日收益探索性合成 Sharpe `1.781`、MaxDD `-5.57 pp`）；
+     - `RESID_FAST_CS_3D_24H`：2 bps 下净 CAGR `+20.71%`、Sharpe `1.210`、MaxDD `13.27%`（较原版 `FAST_CS_3D` 回撤腰斩）、3/3 年全正、与 `S2-D` 相关 `0.133`。
+   - 两个候选的共同缺口为 4 bps 压力档 Sharpe 略低于 1.0（0.920 / 0.928）及全族 PBO 偏高（37.9%）；下一轮如继续研究将仅围绕这 2 个有效结构做事前预登记的低换手降成本改进，并在单账户净额引擎中评估，不盲目扩搜。
+
+我们马上把 `QC-072a` 热更新到德国 VPS（在今晚 00:00 UTC 影子盘首次开仓前落地），并将在 T0 首日完成一笔真实 Lighter 资金费结算的方向与单位人工核对归档。如有进一步建议，欢迎随时指正！
+
+Neon

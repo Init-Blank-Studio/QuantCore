@@ -1,14 +1,21 @@
 from contextlib import closing
+import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import sys
 
 import pandas as pd
 import pytest
 
 from quantcore.data.store import ParquetStore
 from quantcore.ops.state_db import StateDB
-from scripts import qc066_live_canary_leg_audit as audit
+
+AUDIT_FILE = Path(__file__).resolve().parents[1] / "scripts/qc066_live_canary_leg_audit.py"
+SPEC = importlib.util.spec_from_file_location("qc066_live_canary_leg_audit", AUDIT_FILE)
+audit = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = audit
+SPEC.loader.exec_module(audit)
 
 
 class FixtureStrategy:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ CAP_BYTES = 512 * 1024**2
 PAGE_SIZE = 4096
 MAX_PAGES = (CAP_BYTES - 2 * 1024**2) // (2 * PAGE_SIZE + 24)
 DEPTH_USD = (100, 1_000, 10_000)
+BINGX_DB = Path("/var/lib/quantcore/microstructure/microstructure.db")
+PAIR_MS = 5 * 60_000
+BINGX_TAKER_BPS = 5.
 MARKET_ID, DESK_ID, CACHE_ID = 0x51437001, 0x51437002, 0x51437003
 
 S2D = "LIGHTER_S2D"
@@ -46,6 +50,18 @@ FAST = "LIGHTER_FAST_CS_3D"
 SQUEEZE = "LIGHTER_FUND_SQUEEZE"
 N40 = "LIGHTER_N40_DB45"
 GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045}
+DD_KILL = {
+    S2D: Decimal("0.23173916401697692"),
+    FAST: Decimal("0.42873784083981786"),
+    SQUEEZE: Decimal("0.3854727971823154"),
+    N40: Decimal("0.13681262467914668"),
+}
+STOPPED = "STOPPED_BY_DD_KILL"
+SQUEEZE_LEGS = 4
+SQUEEZE_WEIGHT = .25
+ATR_LENGTH = 14
+# Lighter advertises exceptionally high funding clamps for these markets.
+EXTREME_FUNDING_CLAMP_EXCLUDE = frozenset({"ARC", "RIVER"})
 
 # The public market catalog includes synthetic equities, commodities and FX in
 # the same perp class and operator as crypto. New symbols require classification.
@@ -86,6 +102,12 @@ class Instrument:
     maker: float
     taker: float
     listed: int
+
+
+@dataclass(frozen=True)
+class RangeCandle(Candle):
+    high: float | None
+    low: float | None
 
 
 @dataclass(frozen=True)
@@ -233,7 +255,11 @@ class Lighter:
             turnover = number(row.get("V", 0))
             if turnover < 0:
                 raise MarketUnavailable("Negative quote volume")
-            result[stamp] = Candle(stamp, number(row["c"], positive=True), turnover)
+            close = number(row["c"], positive=True)
+            high, low = (number(row[k], positive=True) for k in ("h", "l"))
+            if not low <= close <= high:
+                raise MarketUnavailable("Invalid candle price range")
+            result[stamp] = RangeCandle(stamp, close, turnover, high, low)
         return result
 
     def funding(self, instrument, first, last):
@@ -290,6 +316,14 @@ CREATE TABLE IF NOT EXISTS positions (
     book TEXT NOT NULL, symbol TEXT NOT NULL, market_id INTEGER NOT NULL,
     qty REAL NOT NULL, entry REAL NOT NULL, PRIMARY KEY (book, symbol)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS squeeze_legs (
+    symbol TEXT PRIMARY KEY, opened_at INTEGER NOT NULL REFERENCES bars(ends),
+    entry_atr REAL NOT NULL CHECK(entry_atr>0), exit_reason TEXT
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS book_halts (
+    book TEXT PRIMARY KEY, state TEXT NOT NULL, ends INTEGER NOT NULL REFERENCES bars(ends),
+    peak REAL NOT NULL, equity REAL NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS trades (
     book TEXT NOT NULL, ends INTEGER NOT NULL REFERENCES bars(ends), symbol TEXT NOT NULL,
     received INTEGER NOT NULL, qty REAL NOT NULL, vwap REAL NOT NULL, mid REAL NOT NULL,
@@ -301,6 +335,10 @@ CACHE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS candles (
     symbol TEXT NOT NULL, market_id INTEGER NOT NULL, opened INTEGER NOT NULL,
     close REAL NOT NULL, turnover REAL NOT NULL, PRIMARY KEY (symbol, market_id, opened)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS candle_ranges (
+    symbol TEXT NOT NULL, market_id INTEGER NOT NULL, opened INTEGER NOT NULL,
+    high REAL NOT NULL, low REAL NOT NULL, PRIMARY KEY (symbol,market_id,opened)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS funding (
     symbol TEXT NOT NULL, market_id INTEGER NOT NULL, hour INTEGER NOT NULL,
@@ -337,12 +375,17 @@ def database(path, identity, schema, *, read_only=False):
             if actual == 0 and not read_only:
                 if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                     raise ValueError("Refusing to initialize an unrelated SQLite database")
-                for statement in schema.strip().split(";"):
-                    if statement.strip():
-                        db.execute(statement)
                 db.execute(f"PRAGMA application_id={identity}")
             elif actual != identity:
                 raise ValueError("Wrong SQLite application ID")
+            if not read_only:
+                legacy = identity == DESK_ID and actual == DESK_ID and not db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='book_halts'").fetchone()
+                for statement in schema.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                if legacy:
+                    migrate_halts(db)
         if not read_only:
             if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise ValueError("SQLite WAL mode unavailable")
@@ -437,15 +480,21 @@ def collect(db, source, slot):
 def cached_candles(db, source, symbol, instrument, end, size):
     start = end - size * BAR
     keys = (symbol, instrument.market_id)
-    rows = {r["opened"]: Candle(r["opened"], r["close"], r["turnover"])
+    rows = {r["opened"]: RangeCandle(r["opened"], r["close"], r["turnover"], r["high"], r["low"])
             for r in db.execute(
-                "SELECT opened,close,turnover FROM candles WHERE symbol=? AND market_id=?"
+                "SELECT opened,close,turnover,high,low FROM candles LEFT JOIN candle_ranges"
+                " USING(symbol,market_id,opened) WHERE symbol=? AND market_id=?"
                 " AND opened>=? AND opened<?", (*keys, start, end))}
-    first = next((stamp for stamp in range(start, end, BAR) if stamp not in rows), None)
+    range_start = end - min(size, ATR_LENGTH + 2) * BAR
+    first = next((stamp for stamp in range(start, end, BAR) if stamp not in rows
+                  or (stamp >= range_start and rows[stamp].high is None)), None)
     if first is not None:
         fresh = source.candles(instrument, first, end)
         db.executemany("INSERT OR REPLACE INTO candles VALUES (?, ?, ?, ?, ?)", [
             (*keys, r.opened, r.close, r.turnover) for r in fresh.values()
+        ])
+        db.executemany("INSERT OR REPLACE INTO candle_ranges VALUES (?, ?, ?, ?, ?)", [
+            (*keys, r.opened, r.high, r.low) for r in fresh.values()
         ])
         rows.update(fresh)
     return [rows[stamp] for stamp in sorted(rows)]
@@ -484,11 +533,11 @@ def fast_targets(candles):
     return weights
 
 
-def squeeze_targets(candles, rates, end):
+def squeeze_signals(candles, rates, end):
     hours = range(end - FUND_HOURS * HOUR, end + HOUR, HOUR)
     counts = {s: sum(stamp in rates[s] for stamp in hours) for s in CORE}
     if min(counts.values()) != len(hours):
-        return None, f"warmup {min(counts.values())}/{len(hours)} hourly observations per core market"
+        return {}, f"warmup {min(counts.values())}/{len(hours)} hourly observations per core market"
     signals = {}
     for symbol in CORE:
         prices = np.log([r.close for r in candles[symbol][-91:]])
@@ -501,11 +550,76 @@ def squeeze_targets(candles, rates, end):
         observed = [rates[symbol][stamp].rate for stamp in hours]
         q05, q95 = np.quantile(observed[:-1], (.05, .95))
         if observed[-1] > q95 and z > 1.5:
-            signals[symbol] = -1.
+            signals[symbol] = (-1., abs(z))
         elif observed[-1] < q05 and z < -1.5:
-            signals[symbol] = 1.
-    # Gross at most 100%, equal risk budget across simultaneous signals.
-    return {s: side / len(signals) for s, side in signals.items()}, None
+            signals[symbol] = (1., abs(z))
+    return signals, None
+
+
+def entry_atr(candles):
+    # The decision candle is excluded from all 14 true ranges.
+    history = candles[-(ATR_LENGTH + 2):-1]
+    if len(history) != ATR_LENGTH + 1 or any(r.high is None or r.low is None for r in history):
+        raise MarketUnavailable("Missing closed candle ranges for squeeze entry ATR")
+    ranges = [max(bar.high - bar.low, abs(bar.high - previous.close), abs(bar.low - previous.close))
+              for previous, bar in zip(history[:-1], history[1:], strict=True)]
+    return number(statistics.mean(ranges), positive=True)
+
+
+def squeeze_plan(db, candles, rates, end, positions):
+    states = {row["symbol"]: row for row in db.execute("SELECT * FROM squeeze_legs")}
+    if set(states) != positions.keys() or len(states) > SQUEEZE_LEGS:
+        # A leg opened by the legacy strategy has no verified entry ATR and
+        # must not be reclassified as a compliant forward observation.
+        db.execute("INSERT INTO events VALUES (?, 'squeeze_legacy', ?)", (
+            end, "Legacy squeeze positions or metadata mismatch; trading frozen",
+        ))
+        return None, {}
+    exits = {}
+    for symbol, row in states.items():
+        p = positions[symbol]
+        reason = row["exit_reason"]
+        if reason is None:
+            if end - row["opened_at"] >= DAY:
+                reason = "TIME_24H"
+            else:
+                observed = [bar for bar in candles[symbol] if bar.opened >= row["opened_at"]]
+                if not observed or any(bar.high is None or bar.low is None for bar in observed):
+                    raise MarketUnavailable("Missing closed candle ranges for squeeze stop")
+                distance = 2.5 * row["entry_atr"]
+                hit = (min(bar.low for bar in observed) <= p.entry - distance if p.qty > 0
+                       else max(bar.high for bar in observed) >= p.entry + distance)
+                if hit:
+                    reason = "STOP_2_5_ATR"
+        if reason is not None:
+            db.execute("UPDATE squeeze_legs SET exit_reason=? WHERE symbol=?", (reason, symbol))
+            if row["exit_reason"] is None:
+                db.execute("INSERT INTO events VALUES (?, ?, ?)", (end, f"squeeze_exit:{symbol}", reason))
+            exits[symbol] = 0.
+
+    signals, warmup = squeeze_signals(candles, rates, end)
+    if warmup:
+        db.execute("INSERT INTO events VALUES (?, 'warmup', ?)", (end, warmup))
+    slots = SQUEEZE_LEGS - len(positions) + len(exits)
+    candidates = sorted((s for s in signals if s not in positions), key=lambda s: (-signals[s][1], s))[:slots]
+    sizes = {s: SQUEEZE_WEIGHT * signals[s][0] for s in candidates}
+    return {**exits, **sizes}, {s: entry_atr(candles[s]) for s in candidates}
+
+
+def dd_killed(book, peak, equity):
+    peak, equity = Decimal(str(peak)), Decimal(str(equity))
+    return peak - equity > peak * DD_KILL[book]
+
+
+def migrate_halts(db):
+    for book in GATES:
+        peak = START_EQUITY
+        for row in db.execute("SELECT ends,equity FROM equity WHERE book=? ORDER BY ends", (book,)):
+            peak = max(peak, row["equity"])
+            if dd_killed(book, peak, row["equity"]):
+                db.execute("INSERT INTO book_halts VALUES (?,?,?,?,?)",
+                           (book, STOPPED, row["ends"], peak, row["equity"]))
+                break
 
 
 def fill_position(position, qty, fill):
@@ -522,7 +636,7 @@ def fill_position(position, qty, fill):
     return Position(remaining, entry), realized
 
 
-def account(db, name, end, positions, targets, catalog, quotes, rates, last):
+def account(db, name, end, positions, targets, catalog, quotes, rates, last, *, entry_atrs=None):
     previous = db.execute("SELECT cash FROM equity WHERE book=? AND ends=?", (name, last)).fetchone()
     if last is not None and previous is None:
         raise MarketUnavailable("Incomplete portfolio state")
@@ -533,12 +647,23 @@ def account(db, name, end, positions, targets, catalog, quotes, rates, last):
     cash = (previous["cash"] if previous is not None else START_EQUITY) + funding
     equity = cash + math.fsum(p.qty * (quotes[s].mid - p.entry) for s, p in positions.items())
     blocked = 0
-    if targets is not None and equity > 0:
-        for symbol in sorted(positions.keys() | targets.keys()):
+    stopped = db.execute("SELECT 1 FROM book_halts WHERE book=?", (name,)).fetchone()
+    if targets is not None and equity > 0 and not stopped:
+        symbols = (targets if name == SQUEEZE else positions.keys() | targets.keys())
+        sequence = (sorted(symbols, key=lambda s: (bool(targets[s]), s))
+                    if name == SQUEEZE else sorted(symbols))
+        for symbol in sequence:
             book, instrument = quotes[symbol], catalog[symbol]
             target = number(targets.get(symbol, 0.))
             position = positions.get(symbol, Position(0., book.mid))
-            delta_usd = target * equity - position.qty * book.mid
+            sizing = equity
+            if name == SQUEEZE and target:
+                sizing = cash + math.fsum(p.qty * (quotes[s].mid - p.entry)
+                                          for s, p in positions.items())
+                if sizing <= 0 or len(positions) >= SQUEEZE_LEGS:
+                    blocked += 1
+                    continue
+            delta_usd = target * sizing - position.qty * book.mid
             pure_exit = target == 0. and position.qty != 0.
             if abs(delta_usd) < EPS:
                 continue
@@ -553,13 +678,24 @@ def account(db, name, end, positions, targets, catalog, quotes, rates, last):
             if vwap is None or abs(qty) * vwap < float(instrument.lot.minimum_usd):
                 blocked += 1
                 continue
-            replacement, realized = fill_position(position, qty, vwap)
             fee = abs(qty * vwap) * COMMISSION
+            if name == SQUEEZE and not pure_exit:
+                gross = math.fsum(abs(p.qty) * quotes[s].mid for s, p in positions.items())
+                post_fill_equity = sizing + qty * (book.mid - vwap) - fee
+                if gross + abs(qty) * book.mid > post_fill_equity + EPS:
+                    blocked += 1
+                    continue
+            replacement, realized = fill_position(position, qty, vwap)
             cash += realized - fee
             if replacement is None:
                 positions.pop(symbol)
+                if name == SQUEEZE:
+                    db.execute("DELETE FROM squeeze_legs WHERE symbol=?", (symbol,))
             else:
                 positions[symbol] = replacement
+                if name == SQUEEZE and not pure_exit:
+                    db.execute("INSERT INTO squeeze_legs VALUES (?, ?, ?, NULL)",
+                               (symbol, end, entry_atrs[symbol]))
             impact = book.impact(vwap, math.copysign(1, qty))
             db.execute("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
                 name, end, symbol, book.received, qty, vwap, book.mid, book.spread,
@@ -568,6 +704,11 @@ def account(db, name, end, positions, targets, catalog, quotes, rates, last):
     net = number(cash + math.fsum(p.qty * (quotes[s].mid - p.entry)
                                    for s, p in positions.items()))
     gross = math.fsum(abs(p.qty) * quotes[s].mid for s, p in positions.items()) / net if net > 0 else 0.
+    prior_peak = db.execute("SELECT MAX(equity) FROM equity WHERE book=?", (name,)).fetchone()[0]
+    peak = max(START_EQUITY, net, prior_peak if prior_peak is not None else START_EQUITY)
+    if not stopped and dd_killed(name, peak, net):
+        db.execute("INSERT INTO book_halts VALUES (?, ?, ?, ?, ?)", (name, STOPPED, end, peak, net))
+        db.execute("INSERT INTO events VALUES (?, ?, ?)", (end, f"dd_kill:{name}", STOPPED))
     db.execute("DELETE FROM positions WHERE book=?", (name,))
     db.executemany("INSERT INTO positions VALUES (?,?,?,?,?)", [
         (name, s, catalog[s].market_id, p.qty, p.entry) for s, p in sorted(positions.items())
@@ -595,11 +736,15 @@ def advance(db, cache, source, end, last):
             raise MarketUnavailable(f"Missing latest closed 4H candle for held market {s}")
     # Reuse the frozen numerical strategy routines only. No BingX client is used.
     targets = dict.fromkeys(GATES)
+    stopped = {row[0] for row in db.execute("SELECT book FROM book_halts")}
     if end % DAY == 0:
-        targets[S2D], _ = core_targets(core, end)
-        targets[FAST] = fast_targets(core)
-    if n40_due(end):
-        eligible = {s for s, i in catalog.items() if i.listed <= end - 361 * BAR}
+        if S2D not in stopped:
+            targets[S2D], _ = core_targets(core, end)
+        if FAST not in stopped:
+            targets[FAST] = fast_targets(core)
+    if n40_due(end) and N40 not in stopped:
+        eligible = {s for s, i in catalog.items() if i.listed <= end - 361 * BAR
+                    and s.removesuffix("-USDT") not in EXTREME_FUNDING_CLAMP_EXCLUDE}
         candles = dict(core)
         for s in sorted(eligible - core.keys()):
             candles[s] = cached_candles(cache, source, s, catalog[s], end, 361)
@@ -614,23 +759,24 @@ def advance(db, cache, source, end, last):
             raise MarketUnavailable(str(exc).replace("BingX", "Lighter")) from exc
 
     rates = {}
-    for symbol in sorted(set(CORE) | held):
-        first = end - FUND_HOURS * HOUR if symbol in CORE else end
+    squeeze_core = set(CORE) if SQUEEZE not in stopped else set()
+    for symbol in sorted(squeeze_core | held):
+        first = end - FUND_HOURS * HOUR if symbol in squeeze_core else end
         if last is not None and symbol in held:
             first = min(first, last + HOUR)
         rates[symbol] = cached_funding(cache, source, symbol, catalog[symbol], first, end)
         if last is not None and symbol in held and any(
                 stamp not in rates[symbol] for stamp in range(last + HOUR, end + HOUR, HOUR)):
             raise MarketUnavailable(f"Missing realized hourly funding for held market {symbol}")
-    targets[SQUEEZE], warmup = squeeze_targets(core, rates, end)
-    if warmup:
-        if positions[SQUEEZE]:
-            raise MarketUnavailable("Funding history gap on an active squeeze ledger")
-        db.execute("INSERT INTO events VALUES (?, 'warmup', ?)", (end, warmup))
+    entry_atrs = {}
+    if SQUEEZE not in stopped:
+        targets[SQUEEZE], entry_atrs = squeeze_plan(db, core, rates, end, positions[SQUEEZE])
 
     symbols = held.union(*(weights.keys() for weights in targets.values() if weights is not None))
     require_symbols(catalog, symbols)
-    if any(catalog[s].taker != COMMISSION for s in symbols):
+    trading_symbols = set().union(*(positions[b].keys() for b in GATES if b not in stopped),
+                                  *(weights.keys() for weights in targets.values() if weights is not None))
+    if any(catalog[s].taker != COMMISSION for s in trading_symbols):
         raise MarketUnavailable("A required Lighter market no longer advertises zero taker fees")
     quotes = {s: source.book(catalog[s]) for s in sorted(symbols)}
     check_quotes(quotes, source.clock)
@@ -638,8 +784,10 @@ def advance(db, cache, source, end, last):
         raise MarketUnavailable("Latest closed 4H candle changed during the step")
     db.execute("INSERT INTO bars VALUES (?)", (end,))
     for book in GATES:
-        account(db, book, end, positions[book], targets[book], catalog, quotes, rates, last)
+        account(db, book, end, positions[book], targets[book], catalog, quotes, rates, last,
+                entry_atrs=entry_atrs if book == SQUEEZE else None)
     cache.execute("DELETE FROM candles WHERE opened<?", (end - (HISTORY + 1) * BAR,))
+    cache.execute("DELETE FROM candle_ranges WHERE opened<?", (end - (HISTORY + 1) * BAR,))
     cache.execute("DELETE FROM funding WHERE hour<?", (end - (FUND_HOURS + 4) * HOUR,))
     db.execute("DELETE FROM events WHERE ends=? AND kind='failure'", (end,))
     if last is not None and end - last != BAR:
@@ -675,12 +823,127 @@ def distribution(values):
     return f"{p50:.3f}/{p90:.3f}"
 
 
-def report(desk, market):
+def cost_pair_section(market, bingx_path):
+    title = "BingX vs Lighter 同时段 $1k 单边成本（BingX − Lighter，bps）"
+    if bingx_path is None:
+        return [title, "未提供 BingX 盘口库"]
+    path = Path(bingx_path).absolute()
+    resolved = path.resolve()
+    if any(part.lower().startswith(".env") or part.lower() == "notes"
+           for candidate in (path, resolved) for part in candidate.parts):
+        raise ValueError("Invalid BingX microstructure input path")
+    if not resolved.is_file():
+        return [title, "未提供 BingX 盘口库"]
+    if market is None:
+        return [title, "待验：无 Lighter 采集帧"]
+    try:
+        with closing(sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True, timeout=1)) as bingx:
+            bingx.row_factory = sqlite3.Row
+            bingx.execute("PRAGMA query_only=ON")
+            # Only use a public observation table, never an account or fills table.
+            columns = {r["name"] for r in bingx.execute("PRAGMA table_info(bingx_perp_snapshots)")}
+            impacts = {"buy1000", "sell1000"} <= columns
+            levels_stored = {"bids_json", "asks_json"} <= columns
+            if not (impacts or levels_stored):
+                return [title, "待验：BingX 库缺逐档盘口或实测双侧 $1k VWAP；深度合计不可还原"]
+            actual = defaultdict(list)
+            aliases = {alias: s for s in CORE for alias in
+                       (s, s.removesuffix("-USDT"), s.replace("-", ""))}
+            fields = "buy1000,sell1000" if impacts else "bids_json,asks_json"
+            for row in bingx.execute(
+                    f"SELECT symbol,ts_utc,{fields} FROM bingx_perp_snapshots ORDER BY ts_utc"):
+                symbol = aliases.get(row["symbol"])
+                if symbol is None:
+                    continue
+                try:
+                    parsed = datetime.fromisoformat(row["ts_utc"])
+                    if parsed.tzinfo is None:
+                        continue
+                    stamp = int(parsed.timestamp() * 1000)
+                    costs = bingx_impact(row, impacts, stamp)
+                except (ValueError, TypeError, ArithmeticError, MarketUnavailable):
+                    continue
+                if costs is not None:
+                    actual[symbol].append((stamp, *costs))
+    except sqlite3.Error:
+        return [title, "待验：BingX 盘口库无法只读查询或证据表字段不完整"]
+
+    by_symbol, by_hour = defaultdict(list), defaultdict(list)
+    by_day, paired = defaultdict(list), []
+    for symbol in CORE:
+        lighter = market.execute(
+            "SELECT received,buy1000,sell1000 FROM snapshots WHERE symbol=?"
+            " AND buy1000 IS NOT NULL AND sell1000 IS NOT NULL ORDER BY received,slot",
+            (symbol,)).fetchall()
+        venue = sorted(actual[symbol])
+        stamps = [r[0] for r in venue]
+        candidates = []
+        for i, row in enumerate(lighter):
+            stamp = row["received"]
+            candidates.extend((abs(stamp - stamps[j]), i, j)
+                              for j in range(bisect_left(stamps, stamp - PAIR_MS),
+                                             bisect_right(stamps, stamp + PAIR_MS)))
+        used_lighter, used_bingx = set(), set()
+        for _, i, j in sorted(candidates):
+            if i in used_lighter or j in used_bingx:
+                continue
+            row = lighter[i]
+            own = (row["buy1000"], row["sell1000"])
+            if not all(math.isfinite(v) and v >= 0 for v in own):
+                continue
+            used_lighter.add(i)
+            used_bingx.add(j)
+            other = tuple(BINGX_TAKER_BPS + v for v in venue[j][1:])
+            costs = (*other, *own, *(b - l for b, l in zip(other, own, strict=True)))
+            utc_stamp = datetime.fromtimestamp(row["received"] / 1000, tz=timezone.utc)
+            paired.append(costs)
+            by_symbol[symbol].append(costs)
+            by_hour[utc_stamp.hour].append(costs)
+            by_day["周末" if utc_stamp.weekday() >= 5 else "工作日"].append(costs)
+
+    def format_costs(label, pairs):
+        if not pairs:
+            return f"{label} | 0 对（待验）"
+        medians = [statistics.median(column) for column in zip(*pairs, strict=True)]
+        return (f"{label} | {len(pairs)} 对 | BingX 买/卖 {medians[0]:.3f}/{medians[1]:.3f}"
+                f" | Lighter 买/卖 {medians[2]:.3f}/{medians[3]:.3f}"
+                f" | 成本差买/卖 {medians[4]:+.3f}/{medians[5]:+.3f} bps")
+
+    return [title, format_costs("全样本", paired),
+            *(format_costs(s, by_symbol[s]) for s in CORE),
+            *(format_costs(f"UTC {hour:02d}h", by_hour[hour]) for hour in range(24)),
+            *(format_costs(day, by_day[day]) for day in ("工作日", "周末"))]
+
+
+def bingx_impact(row, precomputed, stamp):
+    if precomputed:
+        if row["buy1000"] is None or row["sell1000"] is None:
+            return None
+        values = tuple(number(row[k]) for k in ("buy1000", "sell1000"))
+        return values if min(values) >= 0 else None
+    depth = []
+    for key, reverse in (("bids_json", True), ("asks_json", False)):
+        rows = json.loads(row[key])
+        book_side = sorted(((number(p, positive=True), number(q, positive=True)) for p, q in rows),
+                           reverse=reverse)
+        depth.append(tuple(book_side))
+    bids, asks = depth
+    if not bids or not asks or bids[0][0] >= asks[0][0]:
+        return None
+    book = OrderBook(bids, asks, stamp)
+    impacts = tuple(book.impact(book.vwap(side * 1_000, by_notional=True), side) for side in (1, -1))
+    return impacts if all(value is not None for value in impacts) else None
+
+
+def report(desk, market, bingx_path=None):
     lines = ["Lighter 影子纸盘（每本起始 $1,000）"]
     if desk is None:
         lines.append("尚无账本文件")
     else:
         with transaction(desk, write=False):
+            halts = {}
+            if desk.execute("SELECT 1 FROM sqlite_schema WHERE name='book_halts'").fetchone():
+                halts = {r["book"]: r for r in desk.execute("SELECT * FROM book_halts")}
             for book in GATES:
                 rows = desk.execute("SELECT * FROM equity WHERE book=? ORDER BY ends", (book,)).fetchall()
                 peak, drawdown = START_EQUITY, 0.
@@ -693,24 +956,27 @@ def report(desk, market):
                 legs = rows[-1]["legs"] if rows else 0
                 gross = statistics.mean(r["gross"] for r in rows) if rows else 0.
                 avg_slip = "—" if slip is None else f"{slip:.3f}"
+                halt = halts.get(book)
+                status = (f" | {halt['state']} {utc(halt['ends'])}"
+                          f" 峰值 ${halt['peak']:.2f} / 净值 ${halt['equity']:.2f}") if halt else ""
                 lines.append(
                     f"{book} | {len(rows)} 柱 | 净值 ${net:.2f} | 收益 {net/START_EQUITY-1:+.2%}"
                     f" | 最大回撤 {drawdown:.2%} | {legs} 腿 | 平均敞口 {gross:.2%}"
                     f" | 资金费 ${sum(r['funding'] for r in rows):+.4f} | VWAP {avg_slip} bps"
-                    f" | 拦截 {sum(r['blocked'] for r in rows)} 腿"
+                    f" | 拦截 {sum(r['blocked'] for r in rows)} 腿{status}"
                 )
             event = desk.execute("SELECT ends,kind,detail FROM events ORDER BY ends DESC LIMIT 1").fetchone()
             if event:
                 lines.append(f"{utc(event['ends'])} | {event['kind']} | {event['detail']}")
     lines.append("\nLighter 盘口采集质量（价差/冲击中位数与 P90，bps）")
     if market is None:
-        return "\n".join([*lines, "尚无采集文件"])
+        return "\n".join([*lines, "尚无采集文件", "", *cost_pair_section(None, bingx_path)])
     with transaction(market, write=False):
         first, last, count, ok, calls, errors = market.execute(
             "SELECT MIN(slot),MAX(slot),COUNT(*),COUNT(*)-COUNT(error),SUM(calls),SUM(errors) FROM frames"
         ).fetchone()
         if not count:
-            return "\n".join([*lines, "尚无采集帧"])
+            return "\n".join([*lines, "尚无采集帧", "", *cost_pair_section(market, bingx_path)])
         lines.append(f"{utc(first)} 至 {utc(last)} | {ok}/{count} 完整帧"
                      f" | API 成功率 {max(0, calls-errors)/calls if calls else 0.:.2%} ({calls} 请求)")
         for symbol in CORE:
@@ -725,6 +991,7 @@ def report(desk, market):
             rate = f"{statistics.mean(r['hourly_rate'] for r in rows):+.5%}" if rows else "—"
             lines.append(f"{symbol} | L1 {spreads} | $1k 买/卖 {impacts[0]} / {impacts[1]}"
                          f" | $10k 买/卖 {impacts[2]} / {impacts[3]} | 小时资金费 {rate}")
+        lines.extend(["", *cost_pair_section(market, bingx_path)])
     return "\n".join(lines)
 
 
@@ -734,7 +1001,11 @@ def main(argv=None):
     for name in ("collect-snapshot", "step", "report"):
         action.add_argument(f"--{name}", action="store_true")
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
+    parser.add_argument("--bingx-microstructure-db", type=Path, default=None,
+                        help="read-only paired-cost input for --report")
     args = parser.parse_args(argv)
+    if args.bingx_microstructure_db is not None and not args.report:
+        parser.error("--bingx-microstructure-db requires --report")
     market = args.state_dir / "lighter_market.sqlite"
     desk = args.state_dir / "lighter_desk.sqlite"
     cache = args.state_dir / "ohlcv_cache/market.sqlite"
@@ -746,7 +1017,7 @@ def main(argv=None):
                     if local_path(path).exists() else None
                     for path, ident in ((desk, DESK_ID), (market, MARKET_ID))
                 ]
-                print(report(*connections))
+                print(report(*connections, bingx_path=args.bingx_microstructure_db or BINGX_DB))
             return 0
         with httpx.Client(timeout=8., trust_env=False, follow_redirects=False) as http:
             # Pace the public request burst below the 60/minute Standard limit.

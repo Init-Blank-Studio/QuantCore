@@ -14,7 +14,7 @@ from quantcore.ops import lighter_shadow as ls
 END = 1_800_000_000_000 // (3 * ls.DAY) * (3 * ls.DAY)
 NAMES = [s.removesuffix("-USDT") for s in ls.CORE]
 NAMES += sorted(ls.CRYPTO - set(NAMES))[:44]
-NAMES += ["ORCL", "MU", "SPX", "XAU", "BTCSPOT"]
+NAMES += [s for s in ("ARC", "RIVER", "ORCL", "MU", "SPX", "XAU", "BTCSPOT") if s not in NAMES]
 
 
 class PublicFixture:
@@ -84,7 +84,8 @@ class PublicFixture:
                 price = float(self.prices[idx, (stamp-self.base)//ls.BAR])
                 if stamp + ls.BAR == self.shock and idx == 0:
                     price *= 1.65
-                rows.append({"t": stamp, "c": price, "V": 1_000_000 + 500 * idx})
+                rows.append({"t": stamp, "c": price, "h": price * 1.01,
+                             "l": price * .99, "V": 1_000_000 + 500 * idx})
             # Exchange may include extra open candles. The client must discard them.
             rows.append({"t": self.end, "c": 1e9, "V": 1e9})
             return httpx.Response(200, json={"code": 200, "c": rows})
@@ -249,10 +250,10 @@ def test_step_stale_or_partial_write_rolls_back(public, state, monkeypatch):
         public.stale = False
         original = ls.account
 
-        def fail_third(db, name, *args):
+        def fail_third(db, name, *args, **kwargs):
             if name == ls.SQUEEZE:
                 raise ls.MarketUnavailable("injected ledger failure")
-            original(db, name, *args)
+            original(db, name, *args, **kwargs)
 
         monkeypatch.setattr(ls, "account", fail_third)
         with pytest.raises(ls.MarketUnavailable, match="injected"):
@@ -321,8 +322,179 @@ def test_hardened_timer_units():
         assert f"OnCalendar={calendar}" in timer and "Persistent=false" in timer
         assert f"Unit={stem.name}.service" in timer
         for line in ("User=quantcore", "ProtectSystem=strict", "NoNewPrivileges=true",
-                     "InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore",
+                     "CapabilityBoundingSet=", "ProtectProc=invisible", "LockPersonality=yes",
                      "ReadWritePaths=/opt/quantcore/data/lighter_shadow"):
             assert line in service.splitlines()
         assert f"python -B -m quantcore.ops.lighter_shadow --{flag}" in service
+        inaccessible = next(line for line in service.splitlines() if line.startswith("InaccessiblePaths="))
+        assert " -/etc/quantcore" in inaccessible and "-/opt/quantcore/.env" in inaccessible
+        for name in ("quantcore_live.db", "quantcore_paper.db", "quantcore_live_canary.db"):
+            assert all(f"-/opt/quantcore/data/{name}{suffix}" in inaccessible.split("=")[1].split()
+                       for suffix in ("", "-wal", "-shm"))
         assert "EnvironmentFile=" not in service
+
+
+def ledger_inputs(public):
+    api = source(public)
+    try:
+        catalog = api.catalog()
+        quotes = {s: ls.OrderBook(((99.99, 100.),), ((100.01, 100.),), public.clock()) for s in ls.CORE}
+        return catalog, quotes
+    finally:
+        api.http.close()
+
+
+def squeeze_candles(end, *, high=101., low=99., latest_high=None, latest_low=None):
+    rows = [ls.RangeCandle(stamp, 100., 1., high, low)
+            for stamp in range(end - 16 * ls.BAR, end, ls.BAR)]
+    if latest_high is not None or latest_low is not None:
+        rows[-1] = ls.RangeCandle(end - ls.BAR, 100., 1., latest_high or high, latest_low or low)
+    return dict.fromkeys(ls.CORE, rows)
+
+
+def test_squeeze_uses_fixed_quarter_weights_four_slots_and_frozen_atr(state, public, monkeypatch):
+    desk, _, _ = state
+    choices = {s: (1., 10. - i) for i, s in enumerate(ls.CORE[:6])}
+    monkeypatch.setattr(ls, "squeeze_signals", lambda *args: (choices, None))
+    catalog, quotes = ledger_inputs(public)
+    candles = squeeze_candles(END, latest_high=900.)
+    targets, atrs = ls.squeeze_plan(desk, candles, {}, END, {})
+    assert targets == dict.fromkeys(ls.CORE[:4], .25)
+    assert atrs == dict.fromkeys(ls.CORE[:4], 2.)
+    desk.execute("INSERT INTO bars VALUES (?)", (END,))
+    positions = {}
+    ls.account(desk, ls.SQUEEZE, END, positions, targets, catalog, quotes, {}, None, entry_atrs=atrs)
+    assert len(positions) == 4
+    assert all(2.49 < p.qty <= 2.5 for p in positions.values())
+    assert desk.execute("SELECT gross FROM equity WHERE book=?", (ls.SQUEEZE,)).fetchone()[0] <= 1
+    assert len(desk.execute("SELECT * FROM squeeze_legs WHERE opened_at=? AND entry_atr=2", (END,)).fetchall()) == 4
+    monkeypatch.setattr(ls, "squeeze_signals", lambda *args: ({}, None))
+    assert ls.squeeze_plan(desk, squeeze_candles(END + ls.BAR), {}, END + ls.BAR, positions) == ({}, {})
+
+
+@pytest.mark.parametrize("side,reason", [(1., "STOP_2_5_ATR"), (-1., "STOP_2_5_ATR"),
+                                          (1., "TIME_24H"), (-1., "TIME_24H")])
+def test_squeeze_stop_or_time_exit_persists_until_closed(state, public, monkeypatch, side, reason):
+    desk, _, _ = state
+    catalog, quotes = ledger_inputs(public)
+    monkeypatch.setattr(ls, "squeeze_signals", lambda *args: ({}, "warmup incomplete"))
+    desk.execute("INSERT INTO bars VALUES (?)", (END,))
+    positions = {}
+    ls.account(desk, ls.SQUEEZE, END, positions, {ls.BTC: .25 * side}, catalog, quotes, {}, None,
+               entry_atrs={ls.BTC: 2.})
+    position = positions[ls.BTC]
+    if reason == "TIME_24H":
+        before = END + 5 * ls.BAR
+        assert ls.squeeze_plan(desk, squeeze_candles(before), {}, before, positions)[0] == {}
+        end = END + ls.DAY
+        candles = squeeze_candles(end)
+    else:
+        end = END + ls.BAR
+        candles = squeeze_candles(end, latest_low=position.entry - 5 if side > 0 else None,
+                                 latest_high=position.entry + 5 if side < 0 else None)
+    targets, _ = ls.squeeze_plan(desk, candles, {}, end, positions)
+    assert targets == {ls.BTC: 0.}
+    assert desk.execute("SELECT exit_reason FROM squeeze_legs").fetchone()[0] == reason
+    # When depth or exchange size limits block an exit, the pending trigger must persist.
+    later = end + ls.BAR
+    assert ls.squeeze_plan(desk, squeeze_candles(later), {}, later, positions)[0] == targets
+    rates = {ls.BTC: {hour: ls.Settlement(0., 0.) for hour in range(END + ls.HOUR, later + ls.HOUR, ls.HOUR)}}
+    desk.execute("INSERT INTO bars VALUES (?)", (later,))
+    ls.account(desk, ls.SQUEEZE, later, positions, targets, catalog, quotes, rates, END)
+    assert not positions and not desk.execute("SELECT 1 FROM squeeze_legs").fetchone()
+
+
+@pytest.mark.parametrize("book", ls.GATES)
+def test_drawdown_exact_threshold_and_sticky_mark_only(state, public, book):
+    desk, _, _ = state
+    threshold = ls.DD_KILL[book]
+    baseline = ls.Decimal(1000)
+    boundary = baseline * (1 - threshold)
+    assert not ls.dd_killed(book, baseline, boundary)
+    assert ls.dd_killed(book, baseline, boundary - ls.Decimal("0.00000000000001"))
+    assert not ls.dd_killed(book, baseline, boundary + ls.Decimal("0.00000000000001"))
+    catalog, quotes = ledger_inputs(public)
+    desk.execute("INSERT INTO bars VALUES (?)", (END,))
+    desk.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)", (book, END, 200., 1000., 0., 0, 0., 0))
+    desk.execute("INSERT INTO bars VALUES (?)", (END + ls.BAR,))
+    ls.account(desk, book, END + ls.BAR, {}, None, catalog, quotes, {}, END)
+    stopped = desk.execute("SELECT state,ends,peak,equity FROM book_halts WHERE book=?", (book,)).fetchone()
+    assert tuple(stopped) == (ls.STOPPED, END + ls.BAR, 1000., 200.)
+    # Re-opening the SQLite database keeps the halt after any equity recovery.
+    path = Path(desk.execute("PRAGMA database_list").fetchone()["file"])
+    with closing(ls.database(path, ls.DESK_ID, ls.DESK_SCHEMA)) as restored:
+        restored.execute("UPDATE equity SET cash=1100 WHERE book=? AND ends=?", (book, END + ls.BAR))
+        restored.execute("INSERT INTO bars VALUES (?)", (END + 2 * ls.BAR,))
+        ls.account(restored, book, END + 2 * ls.BAR, {}, {ls.BTC: .25}, catalog, quotes, {}, END + ls.BAR,
+                   entry_atrs={ls.BTC: 2.})
+        assert restored.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
+        assert restored.execute("SELECT COUNT(*) FROM book_halts").fetchone()[0] == 1
+        assert restored.execute("SELECT equity FROM equity WHERE book=? ORDER BY ends DESC",
+                                (book,)).fetchone()[0] == 1100
+        assert ls.STOPPED in ls.report(restored, None)
+
+
+def test_existing_schema_preserves_old_equity_and_migrates_exceeded_halt(tmp_path):
+    import re
+
+    path = tmp_path / "legacy.sqlite"
+    schema = re.sub(r"CREATE TABLE IF NOT EXISTS (?:squeeze_legs|book_halts) .*?WITHOUT ROWID;",
+                    "", ls.DESK_SCHEMA, flags=re.S)
+    with closing(ls.database(path, ls.DESK_ID, schema)) as old:
+        old.execute("INSERT INTO bars VALUES (?)", (END,))
+        old.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)",
+                    (ls.S2D, END, 750., 750., 0., 0, 0., 0))
+        assert not old.execute("SELECT 1 FROM sqlite_schema WHERE name='book_halts'").fetchone()
+        assert "750.00" in ls.report(old, None)
+    with closing(ls.database(path, ls.DESK_ID, ls.DESK_SCHEMA)) as db:
+        assert db.execute("SELECT equity FROM equity").fetchone()[0] == 750
+        assert db.execute("SELECT state FROM book_halts").fetchone()[0] == ls.STOPPED
+        assert not db.execute("SELECT 1 FROM squeeze_legs").fetchone()
+
+
+def test_arc_river_filtered_before_n40_history_fetch(public, state, monkeypatch):
+    desk, _, cache = state
+    original = ls.n40_targets
+
+    def check(market, end):
+        assert ls.EXTREME_FUNDING_CLAMP_EXCLUDE == {"ARC", "RIVER"}
+        assert not {"ARC-USDT", "RIVER-USDT"} & market.eligible
+        assert not {"ARC-USDT", "RIVER-USDT"} & market.candles.keys()
+        return original(market, end)
+
+    monkeypatch.setattr(ls, "n40_targets", check)
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+    requested = {public.names[int(p["market_id"])] for e, p in public.calls if e == "candles"}
+    assert not requested & {"ARC", "RIVER"}
+
+
+@pytest.mark.parametrize("evidence", ["vwap", "levels", "legacy"])
+def test_bingx_paired_costs_are_read_only_and_never_approximate_missing_depth(public, state, tmp_path,
+                                                                           capsys, evidence):
+    _, market, _ = state
+    with closing(source(public).http) as http:
+        ls.collect(market, ls.Lighter(http, public.clock), slot(public))
+    path = tmp_path / "bingx.sqlite"
+    columns, values = {
+        "vwap": ("buy1000 REAL,sell1000 REAL", (1.25, 2.5)),
+        "levels": ("bids_json TEXT,asks_json TEXT", ("[[99, 50]]", "[[101, 50]]")),
+        "legacy": ("bid_depth5_usd REAL,ask_depth5_usd REAL", (50_000, 50_000)),
+    }[evidence]
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(f"CREATE TABLE bingx_perp_snapshots(symbol TEXT,ts_utc TEXT,{columns})")
+        for delta in (-5 * 60_000, 60_000, 5 * 60_000 + 1):
+            db.execute("INSERT INTO bingx_perp_snapshots VALUES (?,?,?,?)",
+                       ("BTC", ls.utc(public.clock() + delta), *values))
+        db.commit()
+    before = path.read_bytes()
+    assert ls.main(["--report", "--state-dir", str(tmp_path),
+                    "--bingx-microstructure-db", str(path)]) == 0
+    output = capsys.readouterr().out
+    assert "BingX vs Lighter" in output and path.read_bytes() == before
+    if evidence == "legacy":
+        assert "深度合计不可还原" in output
+    else:
+        assert "全样本 | 1 对" in output and "BTC-USDT | 1 对" in output and "ETH-USDT | 0 对" in output
+        assert ("BingX 买/卖 6.250/7.500" if evidence == "vwap" else "BingX 买/卖 105.000/105.000") in output
+        assert "工作日" in output and "周末" in output and "UTC " in output
