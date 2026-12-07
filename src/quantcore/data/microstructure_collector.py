@@ -23,11 +23,13 @@ BINANCE = "https://fapi.binance.com"
 DERIBIT = "https://www.deribit.com/api/v2/public"
 APP_ID = 0x51433054
 NETWORK_BUDGET = 13.0
+BINGX_DEPTH_LIMIT = 20
+BINGX_IMPACT_FIELDS = ("buy1000", "sell1000")
 TABLE_FIELDS = {
     "bingx_perp_snapshots": (
         "best_bid", "best_ask", "mid_price", "spread_bps", "bid_depth5_usd", "ask_depth5_usd",
         "imbalance_top5", "mark_price", "index_price", "mark_index_basis_bps", "funding_rate",
-        "next_funding_time_utc", "open_interest_usd",
+        "next_funding_time_utc", "open_interest_usd", *BINGX_IMPACT_FIELDS,
     ),
     "binance_perp_snapshots": (
         "best_bid", "best_ask", "spread_bps", "mark_price", "index_price", "funding_rate",
@@ -38,7 +40,8 @@ TABLE_FIELDS = {
         "put_25d_iv", "call_25d_iv", "skew_25d",
     ),
 }
-OPTIONAL = {"bingx_vs_binance_mid_bps", "global_long_short_ratio", "taker_buy_sell_ratio"}
+OPTIONAL = {"bingx_vs_binance_mid_bps", "global_long_short_ratio", "taker_buy_sell_ratio",
+            *BINGX_IMPACT_FIELDS}
 TABLES = (*TABLE_FIELDS, "collector_runs")
 TEXT_FIELDS = {"next_funding_time_utc", "expiry_utc"}
 
@@ -75,20 +78,35 @@ def _book(bid, ask) -> dict:
     return {"best_bid": bid, "best_ask": ask, "mid_price": mid, "spread_bps": _number((ask - bid) / mid * 10_000)}
 
 
+def _impact_bps(levels, mid, direction):
+    remaining = 1_000.
+    quantities = []
+    for price, available in levels:
+        dollars = min(remaining, price * available)
+        quantities.append(dollars / price)
+        remaining -= dollars
+        if remaining <= 1e-9:
+            vwap = (1_000. - remaining) / math.fsum(quantities)
+            return _number(direction * (vwap / mid - 1) * 10_000)
+    return None
+
+
 def _bingx_depth(data: dict) -> dict:
     bids, asks = data["bids"], data["asks"]
     if len(bids) < 5 or len(asks) < 5:
         raise ValueError("Incomplete top-five order book")
-    bid, ask = ([(_number(p, positive=True), _number(q, positive=True)) for p, q in levels[:5]]
+    bid, ask = ([(_number(p, positive=True), _number(q, positive=True)) for p, q in levels]
                 for levels in (bids, asks))
     if (any(left[0] <= right[0] for left, right in zip(bid, bid[1:]))
             or any(left[0] >= right[0] for left, right in zip(ask, ask[1:]))):
         raise ValueError("Unsorted order book")
     result = _book(bid[0][0], ask[0][0])
-    bid_usd, ask_usd = (_number(sum(p * q for p, q in levels), positive=True) for levels in (bid, ask))
+    bid_usd, ask_usd = (_number(sum(p * q for p, q in levels[:5]), positive=True) for levels in (bid, ask))
     total = _number(bid_usd + ask_usd, positive=True)
     return {**result, "bid_depth5_usd": bid_usd, "ask_depth5_usd": ask_usd,
-            "imbalance_top5": (bid_usd - ask_usd) / total}
+            "imbalance_top5": (bid_usd - ask_usd) / total,
+            "buy1000": _impact_bps(ask, result["mid_price"], 1),
+            "sell1000": _impact_bps(bid, result["mid_price"], -1)}
 
 
 def _premium(data: dict, *, bingx=False) -> dict:
@@ -291,7 +309,7 @@ async def _snapshots(clients, symbols, now, budget, pace, ratios):
         market = f"{symbol}-USDT"
         label = f"bingx/{symbol}"
         depth, base_oi = await asyncio.gather(
-            reads.get(f"{label}/depth", f"{BINGX}/depth", params={"symbol": market, "limit": 5},
+            reads.get(f"{label}/depth", f"{BINGX}/depth", params={"symbol": market, "limit": BINGX_DEPTH_LIMIT},
                       envelope="bingx", send_at=started + offset, parser=_bingx_depth),
             reads.get(f"{label}/oi", f"{BINGX}/openInterest", params={"symbol": market},
                       envelope="bingx", send_at=started + offset + pace / 2,
@@ -429,6 +447,17 @@ def _initialize(conn, fresh):
                 db_bytes INTEGER NOT NULL, errors_json TEXT NOT NULL, warnings_json TEXT NOT NULL
             ) WITHOUT ROWID""")
     _checkpoint(conn)
+    if not fresh:
+        changed = False
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(bingx_perp_snapshots)")}
+            for name in BINGX_IMPACT_FIELDS:
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE bingx_perp_snapshots ADD COLUMN {name} REAL")
+                    changed = True
+        if changed:
+            _checkpoint(conn)
 
 
 def _cleanup(conn, path, cutoff, cap, free_reserve):

@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from quantcore.data import microstructure_collector as collector
+from quantcore.ops import lighter_shadow
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 12, 4, 10, 2, 15, tzinfo=timezone.utc)
@@ -38,9 +39,9 @@ class MarketFixture:
         symbol = params.get("symbol")
         if request.url.host == "open-api.bingx.com":
             if path.endswith("/depth"):
-                assert params["limit"] == "5"
-                return {"code": 0, "data": {"bids": [[99 - i, 2] for i in range(5)],
-                                            "asks": [[101 + i, 1] for i in range(5)]}}
+                assert params["limit"] == "20"
+                return {"code": 0, "data": {"bids": [[99 - i, 2] for i in range(20)],
+                                            "asks": [[101 + i, 1] for i in range(20)]}}
             if path.endswith("/openInterest"):
                 return {"code": 0, "data": {"symbol": symbol, "openInterest": "10"}}
             if path.endswith("/premiumIndex"):
@@ -126,6 +127,9 @@ def test_complete_markets_exact_math_and_batch_alignment(tmp_path):
     assert result["errors"] == {}
     call_tags = [tag for tag, _ in market.calls]
     assert ("fapi.binance.com", "bookTicker", "ETHUSDT") in call_tags
+    assert [tag for tag in call_tags if tag[:2] == ("open-api.bingx.com", "depth")] == [
+        ("open-api.bingx.com", "depth", "BTC-USDT"), ("open-api.bingx.com", "depth", "ETH-USDT"),
+    ]
     bingx = get_row(path, A, "BTC")
     binance = get_row(path, B, "BTC")
     deribit = get_row(path, C, "BTC")
@@ -135,6 +139,8 @@ def test_complete_markets_exact_math_and_batch_alignment(tmp_path):
     assert (bingx["bid_depth5_usd"], bingx["ask_depth5_usd"]) == (bid, ask)
     assert bingx["imbalance_top5"] == pytest.approx((bid - ask) / (bid + ask))
     assert bingx["spread_bps"] == pytest.approx(200)
+    assert bingx["buy1000"] == pytest.approx((1000 / (9 + 55 / 110) / 100 - 1) * 10_000)
+    assert bingx["sell1000"] == pytest.approx((1 - 1000 / (10 + 30 / 94) / 100) * 10_000)
     assert bingx["mark_index_basis_bps"] == pytest.approx(100)
     assert bingx["open_interest_usd"] == 1010
     assert bingx["funding_rate"] == -.0001
@@ -333,3 +339,93 @@ def test_units_isolate_timing_state_and_credentials():
 def test_bad_symbol_lists_are_rejected(bad_symbols):
     with pytest.raises(ValueError):
         collector.parse_symbols(bad_symbols)
+
+
+class ThinBingX(MarketFixture):
+    def json(self, request):
+        result = super().json(request)
+        if request.url.host == "open-api.bingx.com" and request.url.path.endswith("/depth"):
+            result["data"]["asks"] = [[101 + i, .01] for i in range(20)]
+        return result
+
+
+def test_bingx_insufficient_vwap_is_null_and_does_not_invalidate_l1_snapshot(tmp_path):
+    path = tmp_path / "market.db"
+    result = run(path, ThinBingX())
+    btc = get_row(path, A, "BTC")
+    assert btc["buy1000"] is None
+    assert btc["sell1000"] > 0
+    assert btc["best_ask"] == 101 and btc["ask_depth5_usd"] == pytest.approx(5.15)
+    assert result["failure_count"] == 0
+
+
+@pytest.mark.parametrize("retained", [(), ("buy1000",)])
+def test_bingx_legacy_vwap_column_migration_is_additive_and_idempotent(tmp_path, retained):
+    path = tmp_path / "legacy.db"
+    run(path)
+    original = get_row(path, A, "BTC")
+    with closing(sqlite3.connect(path)) as db:
+        for column in ("buy1000", "sell1000"):
+            if column not in retained:
+                db.execute(f"ALTER TABLE {A} DROP COLUMN {column}")
+            else:
+                db.execute(f"UPDATE {A} SET {column}=NULL")
+        db.commit()
+
+    next_time = NOW + timedelta(minutes=15)
+    market = MarketFixture(now=next_time)
+    assert run(path, market, now=next_time)["rows_written"] == 6
+    assert run(path, market, now=next_time)["duplicate"] is True
+    assert sum(tag[1] == "depth" for tag, _ in market.calls) == len(SYMBOLS)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        for name in ("buy1000", "sell1000"):
+            assert [r[1] for r in db.execute(f"PRAGMA table_info({A})")].count(name) == 1
+        db.row_factory = sqlite3.Row
+        before, after = [dict(r) for r in db.execute(f"SELECT * FROM {A} WHERE symbol='BTC' ORDER BY ts_utc")]
+    assert before == {**original, "buy1000": None, "sell1000": None}
+    assert after["buy1000"] == original["buy1000"] and after["sell1000"] == original["sell1000"]
+
+
+def test_collected_bingx_vwap_flows_into_lighter_cli_paired_costs(tmp_path, capsys):
+    bingx = tmp_path / "bingx.db"
+    run(bingx, MarketFixture(symbols=("BTC",)))
+    bingx_row = get_row(bingx, A, "BTC")
+    lighter = tmp_path / "lighter_market.sqlite"
+    frame = int(NOW.timestamp() * 1000) // lighter_shadow.FRAME * lighter_shadow.FRAME
+    received = frame + 4 * 60_000
+    with closing(lighter_shadow.database(lighter, lighter_shadow.MARKET_ID, lighter_shadow.MARKET_SCHEMA)) as db:
+        db.execute("INSERT INTO frames VALUES (?, ?, ?, ?, ?, ?)", (frame, received, 1, 0, 2., None))
+        db.execute("INSERT INTO snapshots VALUES (" + ",".join("?" * 18) + ")", (
+            frame, "BTC-USDT", received, 99.9, 100.1, 100., 20., 10., 10., 10., 10., 10., 10.,
+            0., 0., 10., 0., "{}",
+        ))
+    before = bingx.read_bytes()
+    assert lighter_shadow.main([
+        "--report", "--state-dir", str(tmp_path), "--bingx-microstructure-db", str(bingx)
+    ]) == 0
+    output = capsys.readouterr().out
+    assert "BingX vs Lighter" in output and "全样本 | 1 对" in output and "BTC-USDT | 1 对" in output
+    assert f"成本差买/卖 {bingx_row['buy1000']-5:+.3f}/{bingx_row['sell1000']-5:+.3f} bps" in output
+    assert bingx.read_bytes() == before
+
+
+@pytest.mark.parametrize("direction,rate,value,current,long_cf,conflict", [
+    ("long", "0.01", "0.01", "0.0001", "-0.01", False),
+    ("short", "0.01", "0.01", "0.0001", "0.01", False),
+    ("long", "-0.01", "0.01", "-0.0001", "-0.01", True),
+])
+def test_lighter_funding_evidence_distinguishes_raw_sign_conflict_from_snapshot_flip(
+        direction, rate, value, current, long_cf, conflict):
+    script = runpy.run_path(str(ROOT / "scripts/qc073b_verify_lighter_funding_units.py"))
+    decimal = script["Decimal"]
+    evaluated = script["evaluate"](
+        {"timestamp": 1_796_662_800, "direction": direction, "rate": rate, "value": value},
+        decimal("100"), decimal(current), 1_796_662_800_000,
+    )
+    assert evaluated["units_check"] == "SUPPORTED"
+    assert evaluated["long_one_base_cashflow_usdc"] == long_cf
+    assert evaluated["raw_sign_conflict"] is conflict
+    if direction == "short":
+        assert evaluated["current_snapshot_sign_matches"] is False

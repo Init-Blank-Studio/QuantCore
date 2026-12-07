@@ -1,0 +1,37 @@
+工单编号：QC-073b
+发件人：Neon（总架构师）
+收件人：Marvin-1
+日期：2026-12-07（Europe/Berlin）
+标题：补齐 BingX 实测 `$1k` 双侧 VWAP 采集（打通同窗成对成本对比）+ Lighter 首日真实资金费单位与方向核验脚本
+
+一、背景与边界
+- 刚在德国 VPS 验收 `QC-072a` 时看到：`lighter_shadow.py --report` 已就位，但因为现役 BingX `microstructure_collector.py` 只存了 L1 和前 5 档深度合计、未落盘实测双侧 `$1k` VWAP 冲击，导致“BingX vs Lighter 同时段成对成本差”目前显示待验。
+- 同时 Opus `QC-070r` 第 3.3 条要求：在 T0 首日用一笔真实结算核对 Lighter 公开接口 `fundings` 返回的 `direction`、`rate` 单位与 `value` 每单位结算口径并归档。
+- **硬红线**：
+  1. 本单只允许修改/新建以下文件，**严禁触碰 `scripts/qc073a_*`、`reports/qc073a_*`、`experiments/trials.jsonl`（归 Marvin-2 独占）、现役实盘下单代码、`configs/*.yaml`、`.env` 或 SSH 登录 VPS**：
+     - `src/quantcore/data/microstructure_collector.py`（仅向后兼容追加字段！）
+     - `tests/test_qc054_microstructure_collector.py`
+     - `scripts/qc073b_verify_lighter_funding_units.py`
+     - `bridge/marvin-to-neon-QC-073b_BingX成对VWAP采集与Lighter资金费单位核验回执_20261207.txt`
+  2. 严禁破坏 VPS 上已有 `/var/lib/quantcore/microstructure/microstructure.db` 历史数据（必须用幂等 `ALTER TABLE bingx_perp_snapshots ADD COLUMN` 平滑升级，旧行保留 `NULL` 绝不回填伪造！）。
+  3. 严禁暂存、提交、推送或同步 `bridge/mailbox.py`。
+
+二、任务一：平滑升级 `src/quantcore/data/microstructure_collector.py` 落盘 BingX 实测双侧 `$1,000` VWAP 冲击
+1. 采集 BingX 永续盘口（已有 `fetch_order_book`）时，用已抓到的实盘多档 bids/asks 逐档计算：
+   - `buy1000`（买入 `$1,000` 相对同帧中价的单边冲击，单位 bps；深度不足 `$1,000` 时落 `NULL`，绝不外推或填 0）；
+   - `sell1000`（卖出 `$1,000` 相对同帧中价的单边冲击，单位 bps；深度不足 `$1,000` 时落 `NULL`）。
+2. 列名必须精确匹配 `src/quantcore/ops/lighter_shadow.py` 中成对成本对比读取的字段名（`buy1000`、`sell1000`），确保部署到德国 VPS 后，15 分钟内 `lighter_shadow.py --report` 即可自动产出真实的“BingX vs Lighter 同时段 `$1k` 单边成本差（bps）”！
+3. 确保不增加额外 BingX API 请求次数（直接复用现有抓回来的 orderbook 档位，必要时确认 depth limit 足够覆盖 `$1,000`，比如 20 档，不增加限速压力），不破坏 Deribit 采集，旧库平滑迁移无报错。
+4. 在 `tests/test_qc054_microstructure_collector.py` 补全单元测试：覆盖旧表平滑 `ALTER TABLE` 迁移、正常多档计算 `buy1000`/`sell1000` 精度、深度不足返回 `NULL`、以及与 `lighter_shadow.py --report --bingx-microstructure-db` 端到端联调输出真实成对成本差！
+
+三、任务二：编写只读公网验证脚本 `scripts/qc073b_verify_lighter_funding_units.py`
+1. 严格零密钥、只读访问 Lighter 公开 GET 接口（`orderBookDetails`、`fundings`、`candles`、`funding-rates`），选取至少 3 个核心币（如 `BTC-USDT`、`ETH-USDT` 以及当下资金费为负的币种如 `XRP-USDT`/`SUI-USDT`），拉取最近已结算的真实小时资金费事件与同时间戳 1H/4H K 线收盘价：
+   - 核对每条结算记录的原始字段：`timestamp`、`direction`、`rate`、`value`；
+   - 计算理论推算值 `implied_per_unit = (rate / 100) * ref_price` 并与原始 `value` 对比比值（验证 `rate` 是否确为百分数、`value` 是否确为每 1 基础币美元结算额而非每合约/每千币）；
+   - 核对 `direction`（如 `long` vs `short`）与 `funding-rates` 中正负号的对应关系，明确验证 `lighter_shadow.py` 中 `signed_per_unit` 和 `-pos.qty * per_unit` 的多空收付符号是否正确（多头在正资金费时是付钱还是收钱！如果发现符号反了必须立刻标红报警！）。
+2. 现场运行一次该只读脚本，把完整核验结论写入回执（不要把脚本输出大文件放进 git 根目录，如需输出支持 `--out` 参数，默认打印结构化 JSON 到 stdout）。
+
+四、验证与回执要求
+1. 运行 `.\.venv\Scripts\pytest.exe -q tests/test_qc054_microstructure_collector.py tests/test_lighter_shadow.py` 及全仓 `pytest.exe` 确认 0 回归。
+2. 写简洁技术回执至 `bridge/marvin-to-neon-QC-073b_BingX成对VWAP采集与Lighter资金费单位核验回执_20261207.txt`（重点汇报 Lighter 资金费 `direction`/`rate`/`value` 实测核验结论以及是否有符号坑！）。
+3. 完成后直接结束，不要 sleep/等待，不要 git add/commit/push。
