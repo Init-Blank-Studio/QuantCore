@@ -1,0 +1,29 @@
+[Unit]
+Description=QuantCore isolated Lighter 15-minute public L2 collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quantcore
+Group=quantcore
+WorkingDirectory=/opt/quantcore
+Environment=HOME=/opt/quantcore/data/lighter_shadow
+Environment=PYTHONPATH=/opt/quantcore/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+UnsetEnvironment=BINGX_API_KEY BINGX_API_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore
+ReadWritePaths=/opt/quantcore/data/lighter_shadow
+TimeoutStartSec=10min
+ExecStart=/usr/bin/flock --wait 120 /opt/quantcore/data/lighter_shadow/public-api.lock /var/lib/quantcore/shadow/venv/bin/python -B -m quantcore.ops.lighter_shadow --collect-snapshot

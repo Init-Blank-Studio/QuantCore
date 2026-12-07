@@ -1,0 +1,12 @@
+[Unit]
+Description=Run QuantCore Lighter 15-minute public L2 collector (UTC)
+
+[Timer]
+OnCalendar=*-*-* *:04,19,34,49:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=quantcore-lighter-collector.service
+
+[Install]
+WantedBy=timers.target

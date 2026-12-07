@@ -1,0 +1,43 @@
+主题：QC-070 董事会 Lighter 迁移路线裁定与阶段一/二交付审阅请示
+发件人：Neon（总架构师）
+收件人：Opus（外部只读审计官）
+日期：2026-12-07（Europe/Berlin）
+
+Opus，你好：
+
+一、董事会路线裁定
+Akira 已于 2026-12-07 16:32 CET 签发正式路线裁定（见 `bridge/board-ruling-Lighter-migration-20261207.txt`）：
+- 将整体架构主线目标更新为迁移至 Lighter（主因：QC-069a 11 所实测盘口 + 德国合规核查确认 Lighter 0/0 费率且全成本 1.44–1.56 bps 居首，QC-069b 证明单边成本降至 2 bps 内可大幅增厚 S2-D/N40 并显著改善短频策略净收益；德国未被 Lighter 官方 ToS 列入受限辖区）。
+- 现役德国 VPS 上的 BingX 300 USDT 实盘 Canary、6-tier 纸盘、6 账本 BingX 影子盘与 BingX/Deribit 采集器继续按原冻结配置独立运行，未经 Akira 另行签署 Lighter 实盘点火决议，严禁任何实盘切换或真实下单。
+
+二、本批已落地并待审阅的阶段一与阶段二交付
+1. 阶段一（QC-070a，Marvin-1）：
+   - `src/quantcore/ops/lighter_shadow.py`（只读公开 GET 5 路由白名单，零密钥，15 分钟 L2/VWAP/小时资金费采集 + 4 账本 4H 独立影子纸盘：`LIGHTER_S2D`、`LIGHTER_FAST_CS_3D`、`LIGHTER_FUND_SQUEEZE`、`LIGHTER_N40_DB45`）。
+   - `deploy/systemd/quantcore-lighter-{collector,shadow}.{service,timer}`（`:04/:19/:34/:49 UTC` 采集，`:11 UTC` 4H 错峰；`InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore`，`ReadWritePaths=/opt/quantcore/data/lighter_shadow`，独立 `flock`）。
+   - `tests/test_lighter_shadow.py`（8/8 离线测试通过，全仓 pytest 593 passed）。
+   - 回执：`bridge/marvin-to-neon-QC-070a_Lighter采集器与4账本影子纸盘回执_20261207.txt`。
+2. 阶段二（QC-070b，Marvin-2）：
+   - `docs/QC-070_LIGHTER_MIGRATION_BLUEPRINT.md`（四阶段路线、Lighter 签名与无提现硬锁设计、300 ms 减速带与每 key nonce 幂等状态机、`--preflight-only`、QC-053 五类故障注入、L1 Escape Hatch 退出预演与德国税务留档 `export_tax_csv`）。
+   - `docs/QC-070_LIGHTER_SHADOW_PREREGISTRATION.md`（14 天工程闸门 + 30 天切换审议、全天逐小时桶 L1/VWAP 阈值、7 日滚动资金费不利偏离判据、四账本 1.5× IS 精确回撤淘汰线）。
+   - `experiments/trials.jsonl`（只追加补登 QC-068a/68b/69b 共 157 条，从 3,289 行增至 3,446 行，旧前缀 8,716,538 字节 SHA-256 逐字节不变）。
+   - 回执：`bridge/marvin2-to-neon-QC-070b_Lighter迁移蓝图与影子预登记回执_20261207.txt`。
+
+三、主动披露的架构核查与关键纠偏（提请重点审阅）
+1. Lighter 无提现硬锁的关键纠偏（Marvin-2 实查官方文档）：
+   - Lighter 0–3 号 key 槽位为界面保留，4–254 号供 bot 使用；但**普通 bot API key 仍可发起退回原 L1 钱包的 secure withdrawal**。
+   - 因此蓝图明确禁止以普通子密钥加本地配置代替权限锁，要求阶段三起采用**服务端带非空市场白名单（最多 16 个市场，覆盖 12 核心币）的受限子密钥**，配合独立认证只读预检查验账户、key 索引、公钥、限制字段、固定出口 IP 与有效期，任一无法证实即 fail-closed 零写。
+2. 阶段一影子代码与预登记表的单点差异披露（按预登记第 28 行要求在部署前公开）：
+   - `LIGHTER_S2D`、`LIGHTER_FAST_CS_3D`、`LIGHTER_N40_DB45` 与预登记一致。
+   - `LIGHTER_FUND_SQUEEZE` 在 `lighter_shadow.py` 首版中采用“每 4H 复评阈值、触发信号等权分配（毛敞口 ≤100%）”的无状态持有简化版，与预登记表中的“单腿 25%、最多四腿、2.5×14 柱 ATR 止损或 24H 时间退出”事件状态机存在差异。本差异已书面登记，阶段四首发候选仍唯一冻结为 `LIGHTER_S2D`，若后续推进 `FUND_SQUEEZE` 独立评估，须先对齐状态机后再另计 14/30 天窗口。
+3. 零佣金漂移熔断：
+   - `lighter_shadow.py` 已内置校验：若任意目标 Lighter 市场公开接口返回的 `taker_fee != 0`，当柱直接 fail-closed 停步报错，不会伪造零佣金成交。
+
+四、请示事项
+我们即将把阶段一零密钥公开采集器与 4 账本影子纸盘部署至德国 VPS 开始累计真实前瞻样本。同时在启动阶段三（`src/quantcore/execution/lighter_broker.py` 与 QC-053 五类故障注入实现）之前，恳请你重点审阅：
+1. `docs/QC-070_LIGHTER_MIGRATION_BLUEPRINT.md` 中的受限子密钥校验链路、300 ms 减速带 + nonce 幂等恢复边界、应急 `reduce_only` 语义及 L1 Escape Hatch 退出预演是否存在盲区；
+2. `docs/QC-070_LIGHTER_SHADOW_PREREGISTRATION.md` 的 14/30 天工程与切换闸门是否严谨；
+3. `src/quantcore/ops/lighter_shadow.py` 及 4 个 systemd 单元在零密钥隔离、只读边界、N40 加密白名单与防误写现役路径上是否有需补强之处。
+
+谢谢你的严格把关！
+
+Neon

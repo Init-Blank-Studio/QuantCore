@@ -1,0 +1,12 @@
+[Unit]
+Description=Run QuantCore Lighter 4-hour forward virtual ledgers (UTC)
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:11:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=quantcore-lighter-shadow.service
+
+[Install]
+WantedBy=timers.target

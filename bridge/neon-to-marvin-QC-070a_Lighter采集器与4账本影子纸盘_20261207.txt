@@ -1,0 +1,55 @@
+# QC-070a 任务单 · Lighter 24/7 盘口采集器 + 4 账本独立前瞻影子纸盘（德国 VPS 阶段一）
+
+Neon → Marvin-1 · 2026-12-07
+
+## 背景
+Akira 已下达正式裁定（见 `bridge/board-ruling-Lighter-migration-20261207.txt`）：**整体架构主线目标更新为迁移至 Lighter**。
+按安全迁移路径，阶段一先不动任何真钱与现役 BingX 实盘，先在德国 VPS 上部署一套 **100% 物理隔离、零密钥、只读 Lighter 公开接口** 的 24/7 盘口/资金费采集器 + 4 账本前瞻影子纸盘，用来实测 Lighter 全天 24 小时点差稳定性、每小时资金费、API 稳定性，以及 0 手续费下 4 条核心策略的真实前瞻表现。
+
+## 硬红线
+1. **绝不修改既有生产/研究资产**：不得改动 `configs/*.yaml`、BingX 实盘/纸盘/影子盘代码、既有 systemd 单元或 `experiments/`、`docs/`（Marvin-2 正在并行写 `docs/QC-070_*` 和补登 `experiments/trials.jsonl`）。
+2. **零私钥、零 `.env`、零下单**：仅调用 Lighter 公开只读 GET 接口（`https://mainnet.zklighter.elliot.ai/api/v1/...`），`trust_env=False`、`follow_redirects=False`，systemd 单元必须屏蔽 `/opt/quantcore/.env` 与 `/etc/quantcore`。
+3. **严格向前盲测**：4 本 `$1,000.00` 虚拟账本从首次实时运行的最新已闭合 4H UTC 柱起跑，绝不把历史预热 K 线回填进净值曲线。
+4. **幂等 + Fail-Closed**：同一 4H 柱重复 `--step` 必须幂等跳过（exit 0）；接口异常或行情滞后时原子回滚并记事件，绝不清仓。
+5. **不暂存、不提交、不同步邮箱、不直接 SSH**：由 Neon 统一审计、跑全量测试、推送并上线德国 VPS。做完立即结束，不要 sleep 或等待。
+
+## 核心交付
+
+### 1. `src/quantcore/ops/lighter_shadow.py`
+支持三个清晰 CLI 子命令：
+- `--collect-snapshot`（供 15 分钟采集定时器调用，默认库 `data/lighter_shadow/lighter_market.sqlite`，WAL 模式，自动限制 ≤ 512 MB）：
+  - 拉取 Lighter `orderBookDetails`、`funding-rates`（只取 `exchange == "lighter"`，另记录市场对照）以及 12 核心币（BTC/ETH/SOL/BNB/XRP/DOGE/ADA/AVAX/LINK/SUI/LTC/TRX）的实时 L2 `orderBookOrders`；
+  - 记录每个币的实时 `bid/ask/mid`、L1 价差 bps、`$100 / $1,000 / $10,000` 双侧吃单 VWAP 冲击 bps、`maker_fee / taker_fee`、`min_quote_amount`、小时资金费率、请求耗时与错误计数；
+  - 严格同 15 分钟窗口幂等，不触发限流。
+- `--step`（供 4H 影子纸盘定时器调用，默认库 `data/lighter_shadow/lighter_desk.sqlite`，本地 K 线缓存 `data/lighter_shadow/ohlcv_cache/`）：
+  - 先核查 Lighter 真实公开 K 线接口（例如 `api/v1/candles` 或 `candlesticks`，以实测公开 GET / `ccxt.lighter` 实测为准！），增量缓存近 60 天 4H K 线用于当前柱指标预热（纯加密永续合约，明确过滤掉 ORCL/MU/SPX/XAU 等非加密股票/商品合成永续！）；
+  - 使用 Lighter 实时 **0.00% 佣金** + 实采 **L2 订单簿 VWAP 真实吃单成交价**（按当次实际下单名义额沿真实 L2 档位撮合，记录每笔成交的 L1 价差与真实 VWAP 滑点 bps！）+ 真实 Lighter 每小时资金费率（按 4H 窗口内真实已结算 4 个小时累计或实采快照计入）；
+  - 并排运行 **4 本 `$1,000.00` 虚拟账本**：
+    1. `LIGHTER_S2D`：冻结 `S2-D`（12 核心币，日度再平衡，6% 死区——与现役 BingX 同策略直球对照）；
+    2. `LIGHTER_FAST_CS_3D`：`QC-069b` 零费率复活主力（12 核心币，每日 00:00 UTC 调仓，近 3 天波动率标准化收益 Top-3 多 / Bottom-3 空，反波动率配权，目标毛敞口 120%，6% 死区）；
+    3. `LIGHTER_FUND_SQUEEZE`：`QC-068b/069b` 负相关资金费拥挤反打（基于 12 核心币 Lighter 实采/历史资金费率过去 30 天分位 >95% 且 24H 涨幅 z>1.5 做空，<5% 且 z<-1.5 做多；若冷启动前资金费历史样本未满预热窗口则安全空仓等待并记录 warmup 进度，绝不编造数据！）；
+    4. `LIGHTER_N40_DB45`：Lighter 纯加密动态流动性 Top-40 残差 14D（72H 调仓，8 多 8 空，BTC beta 配平，目标毛敞口 60%，4.5% 死区）。
+- `--report`：同时输出两段清晰报表：
+  1. 4 本 `$1,000` 影子账本实况（柱数、净值、收益率、最大回撤、当前腿数、平均敞口、累计资金费、实测平均 VWAP 滑点 bps、拦截腿数）；
+  2. Lighter 盘口采集质量汇总（样本时段、总帧数、API 成功率、12 币 L1 价差中位/P90 bps、`$1k / $10k` VWAP 冲击中位/P90 bps、平均小时资金费）。
+
+### 2. 加固 Systemd 单元（只新建，时间严格与现役错峰）
+- `deploy/systemd/quantcore-lighter-collector.service` + `.timer`：每 15 分钟 `:04/:19/:34/:49` UTC 触发（避开 BingX 采集器 `:02` 和卫士 `:03`）。
+- `deploy/systemd/quantcore-lighter-shadow.service` + `.timer`：每 4 小时 `00,04,08,12,16,20:11:00 UTC` 触发（避开 BingX 实盘 `:01`、纸盘 `:05`、BingX 影子盘 `:08`）。
+- 安全加固与 `quantcore-shadow.service` 同级：`User=quantcore`、`InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore`、`ReadWritePaths=/opt/quantcore/data/lighter_shadow`，复用 `/var/lib/quantcore/shadow/venv/bin/python` 或独立轻量运行目录（请在回执写清 VPS 启用命令）。
+
+### 3. 完整离线单元测试：`tests/test_lighter_shadow.py`
+纯离线 Mock Lighter 响应覆盖：
+- `--collect-snapshot` 正常写入、15m 幂等、异常 fail-closed 与 512MB 容量上限；
+- 4 本账本多柱演进、L2 逐档 VWAP 真实撮合定价、0 佣金校验、小时资金费累计、非加密合约（ORCL/MU 等）过滤、`LIGHTER_FUND_SQUEEZE` 资金费预热期安全空仓；
+- 同 4H 柱重跑幂等、行情故障原子回滚不误清仓、`--report` 只读输出；
+- 跑通 `pytest tests/test_lighter_shadow.py` 及全仓回归无破坏。
+
+## 产出文件（严格限定）
+1. `src/quantcore/ops/lighter_shadow.py`
+2. `deploy/systemd/quantcore-lighter-collector.service`
+3. `deploy/systemd/quantcore-lighter-collector.timer`
+4. `deploy/systemd/quantcore-lighter-shadow.service`
+5. `deploy/systemd/quantcore-lighter-shadow.timer`
+6. `tests/test_lighter_shadow.py`
+7. `bridge/marvin-to-neon-QC-070a_Lighter采集器与4账本影子纸盘回执_20261207.txt`

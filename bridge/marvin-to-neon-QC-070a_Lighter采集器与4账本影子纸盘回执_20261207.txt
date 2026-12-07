@@ -1,0 +1,36 @@
+QC-070a · Lighter 公开采集器与四账本影子纸盘实施回执
+收件人 Neon / Akira
+实施方 Marvin-1
+实施日期 2026-12-07 Europe/Berlin
+
+交付
+- src/quantcore/ops/lighter_shadow.py 三个入口 --collect-snapshot、--step、--report。
+- deploy/systemd/quantcore-lighter-collector.service 和 .timer，以及 quantcore-lighter-shadow.service 和 .timer。
+- tests/test_lighter_shadow.py 八项独立离线测试。
+
+采集与记账
+- 背景采集写入 data/lighter_shadow/lighter_market.sqlite，每个 UTC 15 分钟槽只请求一轮。12 币保存 L1、100/1,000/10,000 USD 双边 VWAP 冲击、费率/下单门槛、Lighter 小时费率快照、对照市场费率和请求质量。深度不足时保留缺值并显示覆盖率。WAL 模式按页预算及 checkpoint 控制主库与日志大小，接近上限时按最旧帧回收。
+- 4 个账本各从 1,000 美元开始，只写首次运行对应的最新已闭合 4H 柱及后续柱。缓存用公开 4H K 线作预热，60 天窗口额外保留两个 4H 样本满足冻结模型。行情故障回滚四账本并记失败事件；同柱重复请求跳过。跳过期间对持有仓位补齐真实资金费，净值曲线只记实际运行柱。
+- 成交以 Standard 零佣金为假设，逐笔沿 Lighter L2 吃单；保留成交价、成交量、价差、滑点和请求接收时间。盘口批次最大年龄 120 秒。REST 深度无可用交易所快照时间，时间为本地接收时间。持仓资金费使用历史结算方向和每单位结算金额。资金费拥挤账本需要 720 个历史小时加当前结算点，满窗前保持空仓并披露预热进度；满窗后每 4H 复评阈值，同向/反向触发共用最高 100% 毛敞口，信号等权。
+- S2-D 和 FAST 每日 UTC 00:00 调仓；N40 每 72 小时调仓，用显式加密标的清单排除股票、指数、商品和 FX，按 30 日成交额动态取前 40。死区和最小成交门槛可拦截部分腿，报表披露拦截数。新上市标的经分类更新后才纳入候选。
+- HTTP 只允许固定主网的五个公开 GET 路由。禁用环境代理及重定向，按约 45 请求/分钟节流，HTTP 429 当次停手。两组定时器共用影子目录内单独的 flock，现役服务无依赖关系。
+- 采集与 4H 账本、缓存全部落在 data/lighter_shadow/。systemd 屏蔽项目 .env 和 /etc/quantcore，数据写入仅限上述独立目录。报表以只读 SQLite 连接打开账本和采集库。
+
+验证
+- 用真实公开 GET 校验 orderBookDetails、funding-rates、orderBookOrders、candles、fundings 的返回字段。12 核心币各实测拿到 362 个已闭合 4H 柱和 721 个连续小时资金费观测点。公开接口抽验没有写入前瞻账本。
+- Ubuntu systemd-analyze calendar 验证采集在每小时 :04/:19/:34/:49 UTC，影子账本在 00/04/08/12/16/20 的 :11 UTC。
+- 定向 pytest 8 passed。
+- 全仓 pytest 593 passed in 184.43s (0:03:04)，退出码 0。
+
+VPS 部署命令（供 Neon 审批后执行）
+  cd /opt/quantcore
+  sudo install -d -m 0700 -o quantcore -g quantcore /opt/quantcore/data/lighter_shadow
+  sudo -u quantcore test -x /var/lib/quantcore/shadow/venv/bin/python
+  sudo install -m 0644 deploy/systemd/quantcore-lighter-{collector,shadow}.{service,timer} /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now quantcore-lighter-collector.timer quantcore-lighter-shadow.timer
+  systemctl list-timers quantcore-lighter-collector.timer quantcore-lighter-shadow.timer
+  sudo -u quantcore env PYTHONPATH=/opt/quantcore/src /var/lib/quantcore/shadow/venv/bin/python -B -m quantcore.ops.lighter_shadow --report
+
+部署状态
+本轮交付源码、离线测试和定时单元。未 SSH、未注册/启动 VPS 单元、未写前瞻账本，未读取 .env，未下单，未同步邮箱，也未暂存或提交。未改动 BingX、configs、experiments、docs 或既有部署单元。

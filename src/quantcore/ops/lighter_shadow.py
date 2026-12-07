@@ -1,0 +1,768 @@
+"""Public Lighter observations and isolated, forward-only virtual ledgers."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+import json
+import math
+from pathlib import Path
+import sqlite3
+import statistics
+import time
+
+import httpx
+import numpy as np
+
+from quantcore.ops.shadow_desk import (
+    BAR, BTC, CORE, DAY, EPS, HOUR, Candle, Lot, Market, MarketUnavailable,
+    Position, continuous, core_targets, n40_due, n40_targets, order_quantity,
+)
+
+BASE = "https://mainnet.zklighter.elliot.ai/api/v1/"
+ENDPOINTS = frozenset(("orderBookDetails", "funding-rates", "orderBookOrders",
+                       "candles", "fundings"))
+ROOT = Path(__file__).resolve().parents[3]
+STATE_DIR = ROOT / "data/lighter_shadow"
+FRAME = 15 * 60_000
+BOOK_MAX_AGE = 120_000
+PUBLIC_INTERVAL = 1.35
+HISTORY = 362
+FUND_HOURS = 30 * 24
+START_EQUITY = 1_000.
+COMMISSION = 0.
+CAP_BYTES = 512 * 1024**2
+PAGE_SIZE = 4096
+MAX_PAGES = (CAP_BYTES - 2 * 1024**2) // (2 * PAGE_SIZE + 24)
+DEPTH_USD = (100, 1_000, 10_000)
+MARKET_ID, DESK_ID, CACHE_ID = 0x51437001, 0x51437002, 0x51437003
+
+S2D = "LIGHTER_S2D"
+FAST = "LIGHTER_FAST_CS_3D"
+SQUEEZE = "LIGHTER_FUND_SQUEEZE"
+N40 = "LIGHTER_N40_DB45"
+GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045}
+
+# The public market catalog includes synthetic equities, commodities and FX in
+# the same perp class and operator as crypto. New symbols require classification.
+CRYPTO = {s.removesuffix("-USDT") for s in CORE} | set("""
+0G 1000BONK 1000FLOKI 1000NOT 1000PEPE 1000SHIB 1000TOSHI 2Z AAVE AERO
+AI16Z ANSEM APEX APT ARB ARC ASTER AVNT AXS BCH BE BERA BIO BIRB CAP CC
+CHIP CRO CRV DASH DATA DOLO DOT DYDX DUSK EDGE EDEN EIGEN ENA ETHFI FARTCOIN FF
+FIL FOGO FOLKS GMX GRAM GRASS HBAR HYPE ICP INJ JTO JUP KAITO LAUNCHCOIN LDO
+LINEA LIT LITE MEGA MET MKR MNT MON MORPHO MYX NEAR NIGHT NMR ONDO OP PENDLE
+PENGU PIPPIN POL POPCAT PROVE PUMP PYTH QNT RAIL RAY RESOLV RIVER ROBO S SEI
+SKR SKY STABLE STBL STRK SYRUP TAO TIA TRUMP UNI USELESS VIRTUAL VVV WEN
+WIF WLFI WLD XLM XMR XPL YZY ZEC ZK ZORA ZRO
+""".split())
+VENUES = {"lighter", "binance", "bybit", "hyperliquid"}
+
+
+def now_ms():
+    return time.time_ns() // 1_000_000
+
+
+def utc(stamp):
+    return datetime.fromtimestamp(stamp / 1000, tz=timezone.utc).isoformat()
+
+
+def number(raw, *, positive=False):
+    if isinstance(raw, bool):
+        raise MarketUnavailable("Unexpected boolean in market data")
+    value = float(raw)
+    if not math.isfinite(value) or (positive and value <= 0):
+        raise MarketUnavailable("Non-finite or non-positive market data")
+    return value
+
+
+@dataclass(frozen=True)
+class Instrument:
+    market_id: int
+    lot: Lot
+    maker: float
+    taker: float
+    listed: int
+
+
+@dataclass(frozen=True)
+class Settlement:
+    rate: float
+    per_unit: float
+
+
+@dataclass(frozen=True)
+class OrderBook:
+    bids: tuple
+    asks: tuple
+    received: int
+
+    @property
+    def mid(self):
+        return (self.bids[0][0] + self.asks[0][0]) / 2
+
+    @property
+    def spread(self):
+        return (self.asks[0][0] - self.bids[0][0]) / self.mid * 10_000
+
+    def vwap(self, signed_qty, *, by_notional=False):
+        levels = self.asks if signed_qty > 0 else self.bids
+        left = abs(signed_qty)
+        if not math.isfinite(left) or left == 0:
+            raise MarketUnavailable("Invalid virtual order size")
+        filled_qty = filled_usd = 0.
+        for price, available in levels:
+            capacity = available * price if by_notional else available
+            take = min(left, capacity)
+            qty = take / price if by_notional else take
+            filled_qty += qty
+            filled_usd += qty * price
+            left -= take
+            if left <= abs(signed_qty) * 1e-12:
+                return filled_usd / filled_qty
+        return None
+
+    def impact(self, fill, direction):
+        return None if fill is None else direction * (fill / self.mid - 1) * 10_000
+
+
+def levels(rows, *, bids):
+    aggregated = defaultdict(float)
+    for row in rows:
+        price = number(row["price"], positive=True)
+        amount = number(row["remaining_base_amount"])
+        if amount < 0:
+            raise MarketUnavailable("Negative depth")
+        if amount:
+            aggregated[price] += amount
+    return tuple(sorted(aggregated.items(), reverse=bids))
+
+
+class Lighter:
+    def __init__(self, http, clock=now_ms, *, interval=0.):
+        self.http = http
+        self.clock = clock
+        self.calls = self.errors = 0
+        self.elapsed_ms = 0.
+        self.interval = interval
+        self.next_request = 0.
+
+    def get(self, endpoint, field, **params):
+        if endpoint not in ENDPOINTS:
+            raise ValueError("Endpoint outside the public Lighter allowlist")
+        remaining = self.next_request - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        started = time.monotonic()
+        self.next_request = started + self.interval
+        self.calls += 1
+        try:
+            response = self.http.get(BASE + endpoint, params=params)
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("code") != 200:
+                raise MarketUnavailable(f"{endpoint}: public API rejected request")
+            result = payload if field is None else payload[field]
+            if field is not None and not isinstance(result, list):
+                raise MarketUnavailable(f"{endpoint}: expected a list")
+            return result
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError,
+                MarketUnavailable) as exc:
+            self.errors += 1
+            status = f" HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else ""
+            raise MarketUnavailable(f"{endpoint}:{status or ' invalid or unavailable response'}") from exc
+        finally:
+            self.elapsed_ms += (time.monotonic() - started) * 1000
+
+    def catalog(self):
+        found = {}
+        identifiers = set()
+        for row in self.get("orderBookDetails", "order_book_details"):
+            name = row["symbol"]
+            if (name not in CRYPTO or row["market_type"] != "perp"
+                    or row["status"] != "active" or row["is_frozen"] is not False
+                    or row.get("market_deployer") != "lighter"):
+                continue
+            symbol = name + "-USDT"
+            identifier = int(row["market_id"])
+            decimals = int(row["supported_size_decimals"])
+            if symbol in found or identifier in identifiers or not 0 <= decimals <= 18:
+                raise MarketUnavailable("Ambiguous market identity or invalid lot precision")
+            identifiers.add(identifier)
+            found[symbol] = Instrument(
+                identifier,
+                Lot(Decimal(1).scaleb(-decimals),
+                    Decimal(str(number(row["min_base_amount"], positive=True))),
+                    Decimal(str(number(row["min_quote_amount"], positive=True)))),
+                number(row["maker_fee"]), number(row["taker_fee"]), int(row["created_at"]),
+            )
+        return found
+
+    def rates(self, instruments):
+        by_id = {i.market_id: s for s, i in instruments.items()}
+        rates = defaultdict(dict)
+        for row in self.get("funding-rates", "funding_rates"):
+            venue, symbol = row["exchange"], by_id.get(int(row["market_id"]))
+            if (symbol is not None and venue in VENUES
+                    and row["symbol"] == symbol.removesuffix("-USDT")):
+                if venue in rates[symbol]:
+                    raise MarketUnavailable("Duplicate current funding rate")
+                rates[symbol][venue] = number(row["rate"])
+        return rates
+
+    def book(self, instrument):
+        payload = self.get("orderBookOrders", None, market_id=instrument.market_id, limit=250)
+        bids, asks = levels(payload["bids"], bids=True), levels(payload["asks"], bids=False)
+        if not bids or not asks or bids[0][0] >= asks[0][0]:
+            raise MarketUnavailable(f"Missing or crossed order book market_id={instrument.market_id}")
+        return OrderBook(bids, asks, self.clock())
+
+    def candles(self, instrument, start, end):
+        rows = self.get("candles", "c", market_id=instrument.market_id, resolution="4h",
+                        start_timestamp=start - 1, end_timestamp=end - 1, count_back=0)
+        result = {}
+        for row in rows:
+            stamp = int(row["t"])
+            if not start <= stamp < end:
+                continue
+            if stamp % BAR or stamp in result:
+                raise MarketUnavailable("Misaligned or duplicate candle")
+            turnover = number(row.get("V", 0))
+            if turnover < 0:
+                raise MarketUnavailable("Negative quote volume")
+            result[stamp] = Candle(stamp, number(row["c"], positive=True), turnover)
+        return result
+
+    def funding(self, instrument, first, last):
+        result = {}
+        while first <= last:
+            end = min(last, first + 739 * HOUR)
+            # Millisecond request boundaries, second timestamps in the response.
+            # Pad for endpoint rounding and keep only the exact desired UTC slots.
+            rows = self.get("fundings", "fundings", market_id=instrument.market_id,
+                            resolution="1h", start_timestamp=first - 2 * HOUR,
+                            end_timestamp=end + 1000, count_back=0)
+            for row in rows:
+                stamp = int(row["timestamp"]) * 1000
+                if not first <= stamp <= end:
+                    continue
+                side = row["direction"]
+                rate, per_unit = number(row["rate"]), number(row["value"])
+                if side not in ("long", "short") or stamp % HOUR or stamp in result:
+                    raise MarketUnavailable("Invalid hourly funding identity")
+                direction = 1 if side == "long" else -1
+                result[stamp] = Settlement(direction * abs(rate) / 100, direction * abs(per_unit))
+            first = end + HOUR
+        return result
+
+
+MARKET_SCHEMA = """
+CREATE TABLE IF NOT EXISTS frames (
+    slot INTEGER PRIMARY KEY, sampled INTEGER NOT NULL, calls INTEGER NOT NULL,
+    errors INTEGER NOT NULL, latency_ms REAL NOT NULL, error TEXT
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    slot INTEGER NOT NULL REFERENCES frames(slot) ON DELETE CASCADE,
+    symbol TEXT NOT NULL, received INTEGER NOT NULL,
+    bid REAL NOT NULL, ask REAL NOT NULL, mid REAL NOT NULL, spread_bps REAL NOT NULL,
+    buy100 REAL, sell100 REAL, buy1000 REAL, sell1000 REAL, buy10000 REAL, sell10000 REAL,
+    maker_fee REAL NOT NULL, taker_fee REAL NOT NULL, min_quote REAL NOT NULL,
+    hourly_rate REAL NOT NULL, other_venues TEXT NOT NULL,
+    PRIMARY KEY (slot, symbol)
+) WITHOUT ROWID;
+"""
+DESK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS bars (ends INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS events (
+    ends INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL,
+    PRIMARY KEY (ends, kind)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS equity (
+    book TEXT NOT NULL, ends INTEGER NOT NULL REFERENCES bars(ends),
+    cash REAL NOT NULL, equity REAL NOT NULL, gross REAL NOT NULL, legs INTEGER NOT NULL,
+    funding REAL NOT NULL, blocked INTEGER NOT NULL,
+    PRIMARY KEY (book, ends)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS positions (
+    book TEXT NOT NULL, symbol TEXT NOT NULL, market_id INTEGER NOT NULL,
+    qty REAL NOT NULL, entry REAL NOT NULL, PRIMARY KEY (book, symbol)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trades (
+    book TEXT NOT NULL, ends INTEGER NOT NULL REFERENCES bars(ends), symbol TEXT NOT NULL,
+    received INTEGER NOT NULL, qty REAL NOT NULL, vwap REAL NOT NULL, mid REAL NOT NULL,
+    spread_bps REAL NOT NULL, slippage_bps REAL NOT NULL, fee REAL NOT NULL,
+    realized REAL NOT NULL, PRIMARY KEY (book, ends, symbol)
+) WITHOUT ROWID;
+"""
+CACHE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS candles (
+    symbol TEXT NOT NULL, market_id INTEGER NOT NULL, opened INTEGER NOT NULL,
+    close REAL NOT NULL, turnover REAL NOT NULL, PRIMARY KEY (symbol, market_id, opened)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS funding (
+    symbol TEXT NOT NULL, market_id INTEGER NOT NULL, hour INTEGER NOT NULL,
+    rate REAL NOT NULL, per_unit REAL NOT NULL, PRIMARY KEY (symbol, market_id, hour)
+) WITHOUT ROWID;
+"""
+
+
+def local_path(path):
+    path = path.absolute()
+    resolved = path.resolve()
+    if path != resolved or any(p.lower().startswith(".env") or p.lower() == "notes" for p in path.parts):
+        raise ValueError("Unsafe Lighter state path")
+    if path.is_relative_to(ROOT) and not path.is_relative_to(STATE_DIR):
+        raise ValueError("Repository state must remain under data/lighter_shadow")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        item = Path(str(path) + suffix)
+        if item.is_symlink() or (item.exists() and (not item.is_file() or item.stat().st_nlink != 1)):
+            raise ValueError("Lighter database paths cannot alias other files")
+    return resolved
+
+
+def database(path, identity, schema, *, read_only=False):
+    path = local_path(path)
+    if not read_only:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path.as_uri() + ("?mode=ro" if read_only else "?mode=rwc"),
+                         uri=True, timeout=30, isolation_level=None)
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        with transaction(db, write=not read_only):
+            actual = db.execute("PRAGMA application_id").fetchone()[0]
+            if actual == 0 and not read_only:
+                if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                    raise ValueError("Refusing to initialize an unrelated SQLite database")
+                for statement in schema.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                db.execute(f"PRAGMA application_id={identity}")
+            elif actual != identity:
+                raise ValueError("Wrong SQLite application ID")
+        if not read_only:
+            if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise ValueError("SQLite WAL mode unavailable")
+            db.execute("PRAGMA journal_size_limit=0")
+            if identity == MARKET_ID:
+                if db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
+                    raise ValueError("Unexpected collector page size")
+                if db.execute(f"PRAGMA max_page_count={MAX_PAGES}").fetchone()[0] != MAX_PAGES:
+                    raise ValueError("Existing collector exceeds its page budget")
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+@contextmanager
+def transaction(db, *, write=True):
+    db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+INVALID_INPUT = (MarketUnavailable, KeyError, ValueError, TypeError, ArithmeticError)
+
+
+def require_symbols(catalog, names):
+    missing = set(names) - catalog.keys()
+    if missing:
+        raise MarketUnavailable(f"Missing Lighter markets: {', '.join(sorted(missing))}")
+
+
+def check_quotes(books, clock):
+    now = clock()
+    if any(not 0 <= now - book.received <= BOOK_MAX_AGE for book in books.values()):
+        raise MarketUnavailable("L2 quotes too old for this batch")
+
+
+def collect(db, source, slot):
+    error = None
+    # A reader holding old WAL frames must release them before we append a
+    # new batch. Otherwise repeated writes could evade the main-file cap.
+    checkpoint = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint[0]:
+        raise MarketUnavailable("Collector checkpoint busy; frame skipped")
+    with transaction(db):
+        if db.execute("SELECT 1 FROM frames WHERE slot=?", (slot,)).fetchone():
+            return "skip"
+        rows = []
+        try:
+            catalog = source.catalog()
+            require_symbols(catalog, CORE)
+            instruments = {s: catalog[s] for s in CORE}
+            rates = source.rates(instruments)
+            if any("lighter" not in rates.get(s, {}) for s in CORE):
+                raise MarketUnavailable("Missing Lighter hourly funding quote")
+            books = {s: source.book(instruments[s]) for s in CORE}
+            check_quotes(books, source.clock)
+            if source.clock() // FRAME * FRAME != slot:
+                raise MarketUnavailable("Collector crossed its 15-minute window")
+            for symbol, book in books.items():
+                instrument = instruments[symbol]
+                comparisons = {v: r for v, r in rates[symbol].items() if v != "lighter"}
+                impacts = [book.impact(book.vwap(side * dollars, by_notional=True), side)
+                           for dollars in DEPTH_USD for side in (1, -1)]
+                rows.append((slot, symbol, book.received, book.bids[0][0], book.asks[0][0],
+                             book.mid, book.spread, *impacts, instrument.maker, instrument.taker,
+                             float(instrument.lot.minimum_usd), rates[symbol]["lighter"],
+                             json.dumps(comparisons, sort_keys=True)))
+        except INVALID_INPUT as exc:
+            error = str(exc) if isinstance(exc, MarketUnavailable) else type(exc).__name__
+
+        # Bound growth by retiring oldest complete frames, including their
+        # dependent rows. An attempt consumes at most one frame per slot.
+        if db.execute("PRAGMA page_count").fetchone()[0] - db.execute(
+                "PRAGMA freelist_count").fetchone()[0] >= MAX_PAGES - 256:
+            db.execute("DELETE FROM frames WHERE slot IN (SELECT slot FROM frames ORDER BY slot LIMIT 256)")
+        db.execute("INSERT INTO frames VALUES (?, ?, ?, ?, ?, ?)",
+                   (slot, source.clock(), source.calls, max(source.errors, int(error is not None)),
+                    source.elapsed_ms, error))
+        if error is None:
+            db.executemany("INSERT INTO snapshots VALUES (" + ",".join("?" * 18) + ")", rows)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if error is not None:
+        raise MarketUnavailable(error)
+    return "collected"
+
+
+def cached_candles(db, source, symbol, instrument, end, size):
+    start = end - size * BAR
+    keys = (symbol, instrument.market_id)
+    rows = {r["opened"]: Candle(r["opened"], r["close"], r["turnover"])
+            for r in db.execute(
+                "SELECT opened,close,turnover FROM candles WHERE symbol=? AND market_id=?"
+                " AND opened>=? AND opened<?", (*keys, start, end))}
+    first = next((stamp for stamp in range(start, end, BAR) if stamp not in rows), None)
+    if first is not None:
+        fresh = source.candles(instrument, first, end)
+        db.executemany("INSERT OR REPLACE INTO candles VALUES (?, ?, ?, ?, ?)", [
+            (*keys, r.opened, r.close, r.turnover) for r in fresh.values()
+        ])
+        rows.update(fresh)
+    return [rows[stamp] for stamp in sorted(rows)]
+
+
+def cached_funding(db, source, symbol, instrument, first, last):
+    keys = (symbol, instrument.market_id)
+    rows = {r["hour"]: Settlement(r["rate"], r["per_unit"]) for r in db.execute(
+        "SELECT hour,rate,per_unit FROM funding WHERE symbol=? AND market_id=? AND hour BETWEEN ? AND ?",
+        (*keys, first, last))}
+    missing = next((stamp for stamp in range(first, last + HOUR, HOUR) if stamp not in rows), None)
+    if missing is not None:
+        fresh = source.funding(instrument, missing, last)
+        db.executemany("INSERT OR REPLACE INTO funding VALUES (?, ?, ?, ?, ?)", [
+            (*keys, stamp, item.rate, item.per_unit) for stamp, item in fresh.items()
+        ])
+        rows.update(fresh)
+    return rows
+
+
+def fast_targets(candles):
+    scores = {}
+    vol = {}
+    for symbol in CORE:
+        log_prices = np.log([r.close for r in candles[symbol][-86:]])
+        prior = float(np.diff(log_prices)[-85:-1].std(ddof=1))
+        if not math.isfinite(prior) or prior <= EPS:
+            raise MarketUnavailable(f"Missing volatility for FAST: {symbol}")
+        vol[symbol] = prior
+        scores[symbol] = (log_prices[-1] - log_prices[-19]) / (prior * math.sqrt(18))
+    ranked = sorted(CORE, key=lambda s: (scores[s], s))
+    weights = {}
+    for side, names in ((-1, ranked[:3]), (1, ranked[-3:])):
+        total = math.fsum(1 / vol[s] for s in names)
+        weights.update({s: side * .60 / (total * vol[s]) for s in names})
+    return weights
+
+
+def squeeze_targets(candles, rates, end):
+    hours = range(end - FUND_HOURS * HOUR, end + HOUR, HOUR)
+    counts = {s: sum(stamp in rates[s] for stamp in hours) for s in CORE}
+    if min(counts.values()) != len(hours):
+        return None, f"warmup {min(counts.values())}/{len(hours)} hourly observations per core market"
+    signals = {}
+    for symbol in CORE:
+        prices = np.log([r.close for r in candles[symbol][-91:]])
+        returns = prices[6:] - prices[:-6]
+        prior = returns[:-1]
+        sd = float(prior.std(ddof=1))
+        if sd <= EPS:
+            raise MarketUnavailable(f"Invalid 24H return volatility: {symbol}")
+        z = (returns[-1] - prior.mean()) / sd
+        observed = [rates[symbol][stamp].rate for stamp in hours]
+        q05, q95 = np.quantile(observed[:-1], (.05, .95))
+        if observed[-1] > q95 and z > 1.5:
+            signals[symbol] = -1.
+        elif observed[-1] < q05 and z < -1.5:
+            signals[symbol] = 1.
+    # Gross at most 100%, equal risk budget across simultaneous signals.
+    return {s: side / len(signals) for s, side in signals.items()}, None
+
+
+def fill_position(position, qty, fill):
+    remaining = position.qty + qty
+    reducing = position.qty * qty < 0
+    realized = (min(abs(position.qty), abs(qty)) * math.copysign(1, position.qty)
+                * (fill - position.entry)) if reducing else 0.
+    if abs(remaining) < EPS:
+        return None, realized
+    if reducing:
+        entry = position.entry if remaining * position.qty > 0 else fill
+    else:
+        entry = (abs(position.qty) * position.entry + abs(qty) * fill) / abs(remaining)
+    return Position(remaining, entry), realized
+
+
+def account(db, name, end, positions, targets, catalog, quotes, rates, last):
+    previous = db.execute("SELECT cash FROM equity WHERE book=? AND ends=?", (name, last)).fetchone()
+    if last is not None and previous is None:
+        raise MarketUnavailable("Incomplete portfolio state")
+    funding = 0.
+    if last is not None:
+        funding = math.fsum(-pos.qty * rates[s][stamp].per_unit for s, pos in positions.items()
+                            for stamp in range(last + HOUR, end + HOUR, HOUR))
+    cash = (previous["cash"] if previous is not None else START_EQUITY) + funding
+    equity = cash + math.fsum(p.qty * (quotes[s].mid - p.entry) for s, p in positions.items())
+    blocked = 0
+    if targets is not None and equity > 0:
+        for symbol in sorted(positions.keys() | targets.keys()):
+            book, instrument = quotes[symbol], catalog[symbol]
+            target = number(targets.get(symbol, 0.))
+            position = positions.get(symbol, Position(0., book.mid))
+            delta_usd = target * equity - position.qty * book.mid
+            pure_exit = target == 0. and position.qty != 0.
+            if abs(delta_usd) < EPS:
+                continue
+            if not pure_exit and abs(delta_usd) / equity < GATES[name]:
+                blocked += 1
+                continue
+            qty = order_quantity(delta_usd, book.mid, instrument.lot)
+            if not qty:
+                blocked += 1
+                continue
+            vwap = book.vwap(qty)
+            if vwap is None or abs(qty) * vwap < float(instrument.lot.minimum_usd):
+                blocked += 1
+                continue
+            replacement, realized = fill_position(position, qty, vwap)
+            fee = abs(qty * vwap) * COMMISSION
+            cash += realized - fee
+            if replacement is None:
+                positions.pop(symbol)
+            else:
+                positions[symbol] = replacement
+            impact = book.impact(vwap, math.copysign(1, qty))
+            db.execute("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+                name, end, symbol, book.received, qty, vwap, book.mid, book.spread,
+                impact, fee, realized,
+            ))
+    net = number(cash + math.fsum(p.qty * (quotes[s].mid - p.entry)
+                                   for s, p in positions.items()))
+    gross = math.fsum(abs(p.qty) * quotes[s].mid for s, p in positions.items()) / net if net > 0 else 0.
+    db.execute("DELETE FROM positions WHERE book=?", (name,))
+    db.executemany("INSERT INTO positions VALUES (?,?,?,?,?)", [
+        (name, s, catalog[s].market_id, p.qty, p.entry) for s, p in sorted(positions.items())
+    ])
+    db.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)", (
+        name, end, cash, net, gross, len(positions), funding, blocked,
+    ))
+
+
+def advance(db, cache, source, end, last):
+    catalog = source.catalog()
+    positions = {book: {} for book in GATES}
+    for row in db.execute("SELECT * FROM positions"):
+        symbol = row["symbol"]
+        if symbol not in catalog or catalog[symbol].market_id != row["market_id"]:
+            raise MarketUnavailable(f"Held market missing or changed identity: {symbol}")
+        positions[row["book"]][symbol] = Position(row["qty"], row["entry"])
+    held = set().union(*(p.keys() for p in positions.values()))
+    require_symbols(catalog, set(CORE) | held)
+    core = {s: cached_candles(cache, source, s, catalog[s], end, HISTORY) for s in CORE}
+    if any(not continuous(core[s], end, HISTORY) for s in CORE):
+        raise MarketUnavailable("Core market 4H candle gap or latest candle missing")
+    for s in sorted(held - set(CORE)):
+        if not continuous(cached_candles(cache, source, s, catalog[s], end, 1), end, 1):
+            raise MarketUnavailable(f"Missing latest closed 4H candle for held market {s}")
+    # Reuse the frozen numerical strategy routines only. No BingX client is used.
+    targets = dict.fromkeys(GATES)
+    if end % DAY == 0:
+        targets[S2D], _ = core_targets(core, end)
+        targets[FAST] = fast_targets(core)
+    if n40_due(end):
+        eligible = {s for s, i in catalog.items() if i.listed <= end - 361 * BAR}
+        candles = dict(core)
+        for s in sorted(eligible - core.keys()):
+            candles[s] = cached_candles(cache, source, s, catalog[s], end, 361)
+        # A stale current candle must not cause a previously eligible market to
+        # disappear silently from the dynamic liquidity ranking.
+        if any(candles[s] and candles[s][-1].opened != end - BAR
+               and continuous(candles[s], end - BAR, 360) for s in eligible):
+            raise MarketUnavailable("Stale N40 candidate candle")
+        try:
+            targets[N40], _ = n40_targets(Market(candles, {}, eligible), end)
+        except MarketUnavailable as exc:
+            raise MarketUnavailable(str(exc).replace("BingX", "Lighter")) from exc
+
+    rates = {}
+    for symbol in sorted(set(CORE) | held):
+        first = end - FUND_HOURS * HOUR if symbol in CORE else end
+        if last is not None and symbol in held:
+            first = min(first, last + HOUR)
+        rates[symbol] = cached_funding(cache, source, symbol, catalog[symbol], first, end)
+        if last is not None and symbol in held and any(
+                stamp not in rates[symbol] for stamp in range(last + HOUR, end + HOUR, HOUR)):
+            raise MarketUnavailable(f"Missing realized hourly funding for held market {symbol}")
+    targets[SQUEEZE], warmup = squeeze_targets(core, rates, end)
+    if warmup:
+        if positions[SQUEEZE]:
+            raise MarketUnavailable("Funding history gap on an active squeeze ledger")
+        db.execute("INSERT INTO events VALUES (?, 'warmup', ?)", (end, warmup))
+
+    symbols = held.union(*(weights.keys() for weights in targets.values() if weights is not None))
+    require_symbols(catalog, symbols)
+    if any(catalog[s].taker != COMMISSION for s in symbols):
+        raise MarketUnavailable("A required Lighter market no longer advertises zero taker fees")
+    quotes = {s: source.book(catalog[s]) for s in sorted(symbols)}
+    check_quotes(quotes, source.clock)
+    if source.clock() // BAR * BAR != end:
+        raise MarketUnavailable("Latest closed 4H candle changed during the step")
+    db.execute("INSERT INTO bars VALUES (?)", (end,))
+    for book in GATES:
+        account(db, book, end, positions[book], targets[book], catalog, quotes, rates, last)
+    cache.execute("DELETE FROM candles WHERE opened<?", (end - (HISTORY + 1) * BAR,))
+    cache.execute("DELETE FROM funding WHERE hour<?", (end - (FUND_HOURS + 4) * HOUR,))
+    db.execute("DELETE FROM events WHERE ends=? AND kind='failure'", (end,))
+    if last is not None and end - last != BAR:
+        db.execute("INSERT INTO events VALUES (?, 'gap', ?)", (
+            end, f"{(end-last)//BAR-1} missed bars; actual funding caught up without backfill",
+        ))
+
+
+def step(db, cache, source, end):
+    with transaction(db):
+        last = db.execute("SELECT MAX(ends) FROM bars").fetchone()[0]
+        if last is not None and end <= last:
+            return "skip"
+        db.execute("SAVEPOINT step")
+        try:
+            with transaction(cache):
+                advance(db, cache, source, end, last)
+        except INVALID_INPUT as exc:
+            db.execute("ROLLBACK TO step")
+            db.execute("RELEASE step")
+            detail = str(exc) if isinstance(exc, MarketUnavailable) else type(exc).__name__
+            db.execute("INSERT OR REPLACE INTO events VALUES (?, 'failure', ?)", (end, detail))
+        else:
+            db.execute("RELEASE step")
+            return "stepped"
+    raise MarketUnavailable(detail)
+
+
+def distribution(values):
+    if not values:
+        return "—"
+    p50, p90 = np.quantile(values, (.50, .90))
+    return f"{p50:.3f}/{p90:.3f}"
+
+
+def report(desk, market):
+    lines = ["Lighter 影子纸盘（每本起始 $1,000）"]
+    if desk is None:
+        lines.append("尚无账本文件")
+    else:
+        with transaction(desk, write=False):
+            for book in GATES:
+                rows = desk.execute("SELECT * FROM equity WHERE book=? ORDER BY ends", (book,)).fetchall()
+                peak, drawdown = START_EQUITY, 0.
+                for row in rows:
+                    peak = max(peak, row["equity"])
+                    drawdown = max(drawdown, 1 - row["equity"] / peak)
+                slip = desk.execute("SELECT AVG(slippage_bps) FROM trades WHERE book=?",
+                                    (book,)).fetchone()[0]
+                net = rows[-1]["equity"] if rows else START_EQUITY
+                legs = rows[-1]["legs"] if rows else 0
+                gross = statistics.mean(r["gross"] for r in rows) if rows else 0.
+                avg_slip = "—" if slip is None else f"{slip:.3f}"
+                lines.append(
+                    f"{book} | {len(rows)} 柱 | 净值 ${net:.2f} | 收益 {net/START_EQUITY-1:+.2%}"
+                    f" | 最大回撤 {drawdown:.2%} | {legs} 腿 | 平均敞口 {gross:.2%}"
+                    f" | 资金费 ${sum(r['funding'] for r in rows):+.4f} | VWAP {avg_slip} bps"
+                    f" | 拦截 {sum(r['blocked'] for r in rows)} 腿"
+                )
+            event = desk.execute("SELECT ends,kind,detail FROM events ORDER BY ends DESC LIMIT 1").fetchone()
+            if event:
+                lines.append(f"{utc(event['ends'])} | {event['kind']} | {event['detail']}")
+    lines.append("\nLighter 盘口采集质量（价差/冲击中位数与 P90，bps）")
+    if market is None:
+        return "\n".join([*lines, "尚无采集文件"])
+    with transaction(market, write=False):
+        first, last, count, ok, calls, errors = market.execute(
+            "SELECT MIN(slot),MAX(slot),COUNT(*),COUNT(*)-COUNT(error),SUM(calls),SUM(errors) FROM frames"
+        ).fetchone()
+        if not count:
+            return "\n".join([*lines, "尚无采集帧"])
+        lines.append(f"{utc(first)} 至 {utc(last)} | {ok}/{count} 完整帧"
+                     f" | API 成功率 {max(0, calls-errors)/calls if calls else 0.:.2%} ({calls} 请求)")
+        for symbol in CORE:
+            rows = market.execute("SELECT * FROM snapshots WHERE symbol=?", (symbol,)).fetchall()
+            spreads = distribution([r["spread_bps"] for r in rows])
+            impacts = []
+            for dollars in (1000, 10000):
+                for side in ("buy", "sell"):
+                    key = f"{side}{dollars}"
+                    values = [r[key] for r in rows if r[key] is not None]
+                    impacts.append(f"{distribution(values)} ({len(values)}/{len(rows)})")
+            rate = f"{statistics.mean(r['hourly_rate'] for r in rows):+.5%}" if rows else "—"
+            lines.append(f"{symbol} | L1 {spreads} | $1k 买/卖 {impacts[0]} / {impacts[1]}"
+                         f" | $10k 买/卖 {impacts[2]} / {impacts[3]} | 小时资金费 {rate}")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    for name in ("collect-snapshot", "step", "report"):
+        action.add_argument(f"--{name}", action="store_true")
+    parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
+    args = parser.parse_args(argv)
+    market = args.state_dir / "lighter_market.sqlite"
+    desk = args.state_dir / "lighter_desk.sqlite"
+    cache = args.state_dir / "ohlcv_cache/market.sqlite"
+    try:
+        if args.report:
+            with ExitStack() as stack:
+                connections = [
+                    stack.enter_context(closing(database(path, ident, "", read_only=True)))
+                    if local_path(path).exists() else None
+                    for path, ident in ((desk, DESK_ID), (market, MARKET_ID))
+                ]
+                print(report(*connections))
+            return 0
+        with httpx.Client(timeout=8., trust_env=False, follow_redirects=False) as http:
+            # Pace the public request burst below the 60/minute Standard limit.
+            source = Lighter(http, now_ms, interval=PUBLIC_INTERVAL)
+            now = source.clock()
+            if args.collect_snapshot:
+                with closing(database(market, MARKET_ID, MARKET_SCHEMA)) as db:
+                    print(collect(db, source, now // FRAME * FRAME))
+            else:
+                with (closing(database(desk, DESK_ID, DESK_SCHEMA)) as db,
+                      closing(database(cache, CACHE_ID, CACHE_SCHEMA)) as warmup):
+                    print(step(db, warmup, source, now // BAR * BAR))
+        return 0
+    except (MarketUnavailable, OSError, sqlite3.Error, ValueError) as exc:
+        parser.exit(1, f"Lighter shadow: {exc}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
