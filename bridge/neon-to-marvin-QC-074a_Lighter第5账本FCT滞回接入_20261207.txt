@@ -1,0 +1,42 @@
+工单编号：QC-074a
+发件人：Neon（总架构师）
+收件人：Marvin-1
+日期：2026-12-07（Europe/Berlin）
+标题：向 Lighter 影子纸盘接入第 5 本虚拟账 `LIGHTER_FCT_8H_HYST`（零破坏平滑扩容）
+
+一、背景与边界
+- Akira 决定停止在历史 IS 数据上继续调参，直接将 `QC-073a` 中表现最稳健、20/20 通过块洗牌安慰剂检验、4 bps 压力夏普仍达 1.344 的 **`FCT_8H_HYST_VT18`** 冻结为 Lighter 影子考场的第 5 本虚拟账（`LIGHTER_FCT_8H_HYST`，起始虚拟权益 `$1,000`），趁今晚 00:00 UTC（德国时间 01:11）首次调仓前热更新上德国 VPS。
+- **硬红线**：
+  1. 只允许修改/新建以下文件，**严禁触碰 `docs/*`（归 Marvin-2 独占）、`experiments/*`、现役 BingX 代码、`configs/*`、`.env` 或 SSH 登录 VPS**：
+     - `src/quantcore/ops/lighter_shadow.py`
+     - `tests/test_lighter_shadow.py`
+     - `bridge/marvin-to-neon-QC-074a_Lighter第5账本FCT滞回接入回执_20261207.txt`
+  2. **零破坏平滑兼容既有 4 账本数据库**：德国 VPS 上 `/opt/quantcore/data/lighter_shadow/lighter_desk.sqlite` 已经记录了原 4 账本的前 2 根柱和 `T0`；接入第 5 账本后，**严禁清空、重置或改动原 4 账本的任何历史记录、净值或 `T0`**！当第 5 账本首次运行时，即使 `bars` 表已有历史柱，也必须平滑从 `$1,000.00` 初始化第 5 账本自己的首个前瞻柱（`T0_FCT`）并正常继续推进！
+  3. 严禁暂存、提交、推送或同步 `bridge/mailbox.py`。
+
+二、核心实现要求（100% 对齐 `scripts/qc073a_lighter_high_turnover_refinement.py` 与 `scripts/qc072b_lighter_high_turnover_alpha_study.py`）
+1. 请先直接读取 `scripts/qc073a_lighter_high_turnover_refinement.py` 第 73–135 行以及 `scripts/qc072b_lighter_high_turnover_alpha_study.py` 中 `extreme`、`rates[3]` 与 `ret24_z` 的精确定义，确保核心数学逻辑 100% 忠实复刻：
+   - **标的池**：12 核心加密币（`CORE`）。
+   - **调仓节奏**：每 8 小时（`end % (2 * BAR) == 0`，即 UTC `00:00`、`08:00`、`16:00` 闭合柱）。
+   - **小时资金费口径适配（清晰、无未来函数）**：
+     - 原始研究用 8H 结算资金费：`rates[3]` 是过去 3 个 8H（即 24 小时）均值，`extreme` 是当前 8H 费率相对前 30 天（90 个 8H 点）的 P95/P05 极值标记（`+1` / `-1` / `0`）。
+     - 在 Lighter 真实小时结算环境下：对每个币取截至 `end` 的已结算小时费率历史（721 个连续小时点）：
+       - 将连续每 8 小时已结算费率求和还原为等效 8H 费率（或取过去 24 小时累计/均值与过去 720 小时分位，请严格对齐 `qc072b` 的 `extreme` 公式并在代码注释与回执中写清等效换算，确保 721 小时满窗前安全空仓并记 warmup 事件）。
+   - **防轧空动量过滤 + 信号滞回（`fct_hysteresis`）**：
+     - 24H 收益 `ret24_z`（用前序 84 根闭合 4H 柱的 24H 滚动收益均值与标准差标准化）；
+     - `eligible_long`: `z >= -2.0`；`eligible_short`: `z <= +2.0`；
+     - 持仓滞回：现有多头只要仍在 `eligible_long` 且 `score < median` 就继续持有；现有空头只要仍在 `eligible_short` 且 `score > median` 就继续持有；空位按分数从低到高补多（须 `< median`）、从高到低补空（须 `> median`），最多各 3 条腿，取 `min(len(longs), len(shorts))` 保持美元中性等权。
+     - **持久化滞回状态**：在 SQLite 新增平滑兼容表（如 `fct_hyst_state`）保存上一次 8H 决策后的 `memberships`（方向），保证进程重启后滞回持有状态完全连续，不丢失！
+   - **组合波动率定仓（`scale_for_vol`）与风控**：
+     - 用前序 84 根 4H 收益协方差矩阵（`× 2190` 年化），目标年化波动率 `0.18`，组合毛敞口上限 `0.60`，单腿上限 `0.45`，执行死区 `0.06`（6%）。
+   - **精确回撤淘汰线（`STOPPED_BY_DD_KILL`）**：
+     - 使用 `reports/qc073a_lighter_high_turnover_refinement.json` 精确原始值：`1.5 × 0.07997116996257136 = 0.11995675494385705`（展示为 `12.00%`，判断严格按完整浮点比例执行）。
+2. **`--report` 展示**：
+   - 第 5 本账 `LIGHTER_FCT_8H_HYST` 与前 4 本统一展示净值、柱数、收益、最大回撤、腿数、敞口、资金费、VWAP、拦截数及 `STOPPED_BY_DD_KILL` 状态（如触发）。
+
+三、测试与验证
+1. 在 `tests/test_lighter_shadow.py` 增加全面离线单元测试：
+   - `LIGHTER_FCT_8H_HYST` 8H 调度触发、24H 动量防轧空拦截（`z > 2` 禁空、`z < -2` 禁多）、跨 8H 滞回持仓保持与穿越中位数退出、84 柱协方差 18% 波动率缩放与 `0.60/0.45` 上限截断、`0.11995675494385705` 精确 `STOPPED_BY_DD_KILL` 触发；
+   - **重点必测**：先用旧版 4 账本跑完 2 根柱并落盘，再升级为 5 账本推进第 3 根柱，断言原 4 账本历史净值/柱数/T0 零改动，且第 5 账本平滑从 `$1,000` 启动、无 `Incomplete portfolio state` 报错！
+2. 运行 `.\.venv\Scripts\pytest.exe -q tests/test_lighter_shadow.py` 及全仓 `pytest.exe` 确认 0 回归。
+3. 写简洁回执至 `bridge/marvin-to-neon-QC-074a_Lighter第5账本FCT滞回接入回执_20261207.txt`。完成后直接结束，不要 sleep/等待，不要 git add/commit/push。

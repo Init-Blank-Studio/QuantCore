@@ -18,6 +18,7 @@ import time
 
 import httpx
 import numpy as np
+import pandas as pd
 
 from quantcore.ops.shadow_desk import (
     BAR, BTC, CORE, DAY, EPS, HOUR, Candle, Lot, Market, MarketUnavailable,
@@ -34,6 +35,13 @@ BOOK_MAX_AGE = 120_000
 PUBLIC_INTERVAL = 1.35
 HISTORY = 362
 FUND_HOURS = 30 * 24
+FCT_SETTLEMENT_HOURS = 8
+FCT_PRIOR_SETTLEMENTS = 90
+FCT_OBSERVATIONS = (FCT_PRIOR_SETTLEMENTS + 1) * FCT_SETTLEMENT_HOURS
+FCT_VOL_BARS = 84
+FCT_GROSS = .60
+FCT_SINGLE = .45
+FCT_VOL_GOAL = .18
 START_EQUITY = 1_000.
 COMMISSION = 0.
 CAP_BYTES = 512 * 1024**2
@@ -49,12 +57,14 @@ S2D = "LIGHTER_S2D"
 FAST = "LIGHTER_FAST_CS_3D"
 SQUEEZE = "LIGHTER_FUND_SQUEEZE"
 N40 = "LIGHTER_N40_DB45"
-GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045}
+FCT = "LIGHTER_FCT_8H_HYST"
+GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06}
 DD_KILL = {
     S2D: Decimal("0.23173916401697692"),
     FAST: Decimal("0.42873784083981786"),
     SQUEEZE: Decimal("0.3854727971823154"),
     N40: Decimal("0.13681262467914668"),
+    FCT: Decimal("0.11995675494385705"),
 }
 STOPPED = "STOPPED_BY_DD_KILL"
 SQUEEZE_LEGS = 4
@@ -320,6 +330,10 @@ CREATE TABLE IF NOT EXISTS squeeze_legs (
     symbol TEXT PRIMARY KEY, opened_at INTEGER NOT NULL REFERENCES bars(ends),
     entry_atr REAL NOT NULL CHECK(entry_atr>0), exit_reason TEXT
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS fct_hyst_state (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), ends INTEGER NOT NULL REFERENCES bars(ends),
+    memberships TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS book_halts (
     book TEXT PRIMARY KEY, state TEXT NOT NULL, ends INTEGER NOT NULL REFERENCES bars(ends),
     peak REAL NOT NULL, equity REAL NOT NULL
@@ -606,6 +620,82 @@ def squeeze_plan(db, candles, rates, end, positions):
     return {**exits, **sizes}, {s: entry_atr(candles[s]) for s in candidates}
 
 
+def fct_funding_inputs(rates, end):
+    # The 721-point hourly window alone has only 90 complete eight-hour
+    # windows. Read seven additional preceding hours to reproduce one current
+    # settlement plus 90 disjoint prior ones. Each bin is (close-8h, close].
+    hours = range(end - (FCT_OBSERVATIONS - 1) * HOUR, end + HOUR, HOUR)
+    covered = min(sum(stamp in rates[s] for stamp in hours) for s in CORE)
+    if covered != FCT_OBSERVATIONS:
+        return None, f"warmup {covered}/{FCT_OBSERVATIONS} contiguous hourly observations per core market"
+    return pd.DataFrame({
+        s: [math.fsum(rates[s][stamp].rate for stamp in hours[i:i + FCT_SETTLEMENT_HOURS])
+            for i in range(0, FCT_OBSERVATIONS, FCT_SETTLEMENT_HOURS)]
+        for s in CORE
+    }), None
+
+
+def fct_inputs(candles, settlements):
+    logs = np.log(pd.DataFrame({s: [r.close for r in candles[s][-91:]] for s in CORE}))
+    ret24 = logs.diff(6).iloc[6:]
+    previous = ret24.iloc[:-1]
+    sigma = previous.std()
+    z = (ret24.iloc[-1] - previous.mean()).div(sigma.where(sigma > EPS))
+    prior = settlements.iloc[:-1]
+    current = settlements.iloc[-1]
+    extreme = (current > prior.quantile(.95)).astype(float) - (current < prior.quantile(.05)).astype(float)
+    short_mean = settlements.iloc[-3:].mean().rank(method="average", pct=True)
+    return short_mean + .5 * extreme, z, logs.diff().tail(FCT_VOL_BARS)
+
+
+def fct_hysteresis(score, z, holdings):
+    median = score.median()
+    long_order = sorted((s for s in score.index if np.isfinite(score[s]) and z[s] >= -2),
+                        key=lambda s: (score[s], s))
+    short_order = sorted((s for s in score.index if np.isfinite(score[s]) and z[s] <= 2),
+                         key=lambda s: (-score[s], s))
+    held_l = [s for s in long_order if holdings.get(s, 0.) > 0 and score[s] < median]
+    held_s = [s for s in short_order if holdings.get(s, 0.) < 0 and score[s] > median]
+    longs = list(dict.fromkeys([*held_l, *(s for s in long_order[:3] if score[s] < median)]))[:3]
+    shorts = list(dict.fromkeys([*held_s, *(s for s in short_order[:3] if score[s] > median)]))[:3]
+    count = min(len(longs), len(shorts))
+    if not count:
+        return {}
+    leg = FCT_GROSS / (2 * count)
+    return dict.fromkeys(longs[:count], leg) | dict.fromkeys(shorts[:count], -leg)
+
+
+def fct_scale(raw, returns):
+    if not raw:
+        return {}
+    names = list(raw)
+    sample = returns[names].tail(FCT_VOL_BARS).to_numpy()
+    if len(sample) != FCT_VOL_BARS or not np.isfinite(sample).all():
+        return {}
+    weights = np.asarray(list(raw.values()))
+    volatility = math.sqrt(max(0., float(weights @ np.cov(sample, rowvar=False) @ weights)) * 2190)
+    if volatility <= EPS:
+        return {}
+    factor = min(FCT_VOL_GOAL / volatility, FCT_GROSS / np.abs(weights).sum(),
+                 FCT_SINGLE / max(abs(weights)))
+    return {s: float(w * factor) for s, w in raw.items()}
+
+
+def fct_plan(db, candles, rates, end):
+    settlements, warmup = fct_funding_inputs(rates, end)
+    if warmup:
+        db.execute("INSERT INTO events VALUES (?, 'fct_warmup', ?)", (end, warmup))
+        return None, None
+    state = db.execute("SELECT memberships FROM fct_hyst_state WHERE slot=1").fetchone()
+    holdings = json.loads(state["memberships"]) if state is not None else {}
+    if (not isinstance(holdings, dict) or any(
+            s not in CORE or number(weight) == 0 for s, weight in holdings.items())):
+        raise MarketUnavailable("Invalid persisted FCT memberships")
+    score, z, returns = fct_inputs(candles, settlements)
+    memberships = fct_hysteresis(score, z, holdings)
+    return fct_scale(memberships, returns), memberships
+
+
 def dd_killed(book, peak, equity):
     peak, equity = Decimal(str(peak)), Decimal(str(equity))
     return peak - equity > peak * DD_KILL[book]
@@ -639,9 +729,14 @@ def fill_position(position, qty, fill):
 def account(db, name, end, positions, targets, catalog, quotes, rates, last, *, entry_atrs=None):
     previous = db.execute("SELECT cash FROM equity WHERE book=? AND ends=?", (name, last)).fetchone()
     if last is not None and previous is None:
-        raise MarketUnavailable("Incomplete portfolio state")
+        if name != FCT or positions or db.execute("SELECT 1 FROM equity WHERE book=? LIMIT 1", (name,)).fetchone():
+            raise MarketUnavailable("Incomplete portfolio state")
+    if name == FCT and previous is None:
+        if positions or db.execute("SELECT 1 FROM events WHERE kind='fct_t0' LIMIT 1").fetchone():
+            raise MarketUnavailable("Incomplete FCT starting state")
+        db.execute("INSERT INTO events VALUES (?, 'fct_t0', ?)", (end, "T0_FCT starting cash $1,000.00"))
     funding = 0.
-    if last is not None:
+    if previous is not None:
         funding = math.fsum(-pos.qty * rates[s][stamp].per_unit for s, pos in positions.items()
                             for stamp in range(last + HOUR, end + HOUR, HOUR))
     cash = (previous["cash"] if previous is not None else START_EQUITY) + funding
@@ -760,8 +855,11 @@ def advance(db, cache, source, end, last):
 
     rates = {}
     squeeze_core = set(CORE) if SQUEEZE not in stopped else set()
-    for symbol in sorted(squeeze_core | held):
-        first = end - FUND_HOURS * HOUR if symbol in squeeze_core else end
+    fct_core = set(CORE) if FCT not in stopped and end % (2 * BAR) == 0 else set()
+    for symbol in sorted(squeeze_core | fct_core | held):
+        hours = (FCT_OBSERVATIONS - 1 if symbol in fct_core else
+                 FUND_HOURS if symbol in squeeze_core else 0)
+        first = end - hours * HOUR
         if last is not None and symbol in held:
             first = min(first, last + HOUR)
         rates[symbol] = cached_funding(cache, source, symbol, catalog[symbol], first, end)
@@ -771,6 +869,9 @@ def advance(db, cache, source, end, last):
     entry_atrs = {}
     if SQUEEZE not in stopped:
         targets[SQUEEZE], entry_atrs = squeeze_plan(db, core, rates, end, positions[SQUEEZE])
+    memberships = None
+    if fct_core:
+        targets[FCT], memberships = fct_plan(db, core, rates, end)
 
     symbols = held.union(*(weights.keys() for weights in targets.values() if weights is not None))
     require_symbols(catalog, symbols)
@@ -783,12 +884,15 @@ def advance(db, cache, source, end, last):
     if source.clock() // BAR * BAR != end:
         raise MarketUnavailable("Latest closed 4H candle changed during the step")
     db.execute("INSERT INTO bars VALUES (?)", (end,))
+    if memberships is not None:
+        db.execute("INSERT OR REPLACE INTO fct_hyst_state VALUES (1, ?, ?)",
+                   (end, json.dumps(memberships, allow_nan=False)))
     for book in GATES:
         account(db, book, end, positions[book], targets[book], catalog, quotes, rates, last,
                 entry_atrs=entry_atrs if book == SQUEEZE else None)
     cache.execute("DELETE FROM candles WHERE opened<?", (end - (HISTORY + 1) * BAR,))
     cache.execute("DELETE FROM candle_ranges WHERE opened<?", (end - (HISTORY + 1) * BAR,))
-    cache.execute("DELETE FROM funding WHERE hour<?", (end - (FUND_HOURS + 4) * HOUR,))
+    cache.execute("DELETE FROM funding WHERE hour<?", (end - (FCT_OBSERVATIONS - 1 + 4) * HOUR,))
     db.execute("DELETE FROM events WHERE ends=? AND kind='failure'", (end,))
     if last is not None and end - last != BAR:
         db.execute("INSERT INTO events VALUES (?, 'gap', ?)", (
@@ -959,6 +1063,8 @@ def report(desk, market, bingx_path=None):
                 halt = halts.get(book)
                 status = (f" | {halt['state']} {utc(halt['ends'])}"
                           f" 峰值 ${halt['peak']:.2f} / 净值 ${halt['equity']:.2f}") if halt else ""
+                if book == FCT and rows:
+                    status += f" | T0_FCT {utc(rows[0]['ends'])}"
                 lines.append(
                     f"{book} | {len(rows)} 柱 | 净值 ${net:.2f} | 收益 {net/START_EQUITY-1:+.2%}"
                     f" | 最大回撤 {drawdown:.2%} | {legs} 腿 | 平均敞口 {gross:.2%}"

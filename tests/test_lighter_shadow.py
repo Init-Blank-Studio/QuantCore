@@ -6,6 +6,7 @@ import sqlite3
 
 import httpx
 import numpy as np
+import pandas as pd
 import pytest
 
 from quantcore.ops import lighter_shadow as ls
@@ -179,7 +180,7 @@ def test_collector_capacity_recycles_oldest_frames(public, tmp_path, monkeypatch
         assert sum(p.stat().st_size for p in tmp_path.iterdir()) <= 2 * 270 * ls.PAGE_SIZE + 32768
 
 
-def test_four_forward_books_funding_and_incremental_cache(public, state):
+def test_forward_books_funding_and_incremental_cache(public, state):
     desk, _, cache = state
     with closing(source(public).http) as http:
         def run():
@@ -231,7 +232,7 @@ def test_four_forward_books_funding_and_incremental_cache(public, state):
                     .02 if hour % (2 * ls.HOUR) == 0 else -.01
                     for hour in range(public.end-3*ls.HOUR, public.end+ls.HOUR, ls.HOUR))
             assert funding == pytest.approx(expected)
-    assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 12
+    assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 3 * len(ls.GATES)
     assert cache.execute("SELECT MAX(opened) FROM candles").fetchone()[0] == public.end - ls.BAR
 
 
@@ -258,14 +259,14 @@ def test_step_stale_or_partial_write_rolls_back(public, state, monkeypatch):
         monkeypatch.setattr(ls, "account", fail_third)
         with pytest.raises(ls.MarketUnavailable, match="injected"):
             ls.step(desk, cache, ls.Lighter(http, public.clock), public.end)
-        assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 4
+        assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == len(ls.GATES)
         assert desk.execute("SELECT * FROM positions ORDER BY book,symbol").fetchall() == before
         assert cache.execute("SELECT MAX(opened) FROM candles").fetchone()[0] == END - ls.BAR
         assert desk.execute("SELECT detail FROM events WHERE kind='failure'").fetchone()[0] == "injected ledger failure"
 
         monkeypatch.setattr(ls, "account", original)
         assert ls.step(desk, cache, ls.Lighter(http, public.clock), public.end) == "stepped"
-        assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 8
+        assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 2 * len(ls.GATES)
 
 
 def test_hourly_funding_sign_and_boundary(public):
@@ -498,3 +499,212 @@ def test_bingx_paired_costs_are_read_only_and_never_approximate_missing_depth(pu
         assert "全样本 | 1 对" in output and "BTC-USDT | 1 对" in output and "ETH-USDT | 0 对" in output
         assert ("BingX 买/卖 6.250/7.500" if evidence == "vwap" else "BingX 买/卖 105.000/105.000") in output
         assert "工作日" in output and "周末" in output and "UTC " in output
+
+
+def test_fct_uses_disjoint_8h_settlements_average_rank_and_prior_close_z(public):
+    end = END
+    first = end - 727 * ls.HOUR
+    hourly = {}
+    groups = {}
+    for i, symbol in enumerate(ls.CORE):
+        groups[symbol] = [.001 * max(1, i)] * 91
+        hourly[symbol] = {}
+    groups[ls.CORE[-1]][-1] += .005
+    groups[ls.CORE[-2]][-1] -= .030
+    for symbol in ls.CORE:
+        hourly[symbol] = {first + i * ls.HOUR: ls.Settlement(total / 8, 0)
+                          for i, total in enumerate(np.repeat(groups[symbol], 8))}
+        hourly[symbol][end + ls.HOUR] = ls.Settlement(99., 0)
+    # Construct exactly the 721-hour base window to verify neither a future
+    # value nor a partial first 8H bin can replace the missing boundary.
+    base = {s: {k: v for k, v in rows.items() if k >= end - 720 * ls.HOUR}
+            for s, rows in hourly.items()}
+    incomplete, message = ls.fct_funding_inputs(base, end)
+    assert incomplete is None and "721/728" in message
+    settlements, message = ls.fct_funding_inputs(hourly, end)
+    assert message is None and settlements.shape == (91, 12)
+    np.testing.assert_allclose(settlements, pd.DataFrame(groups))
+    assert settlements.index[-1] == 90
+
+    candles = {
+        s: [ls.Candle(end - (91-j)*ls.BAR, float(p), 1.) for j, p in enumerate(public.prices[i, :91])]
+        for i, s in enumerate(ls.CORE)
+    }
+    score, z, returns = ls.fct_inputs(candles, settlements)
+    expected_scores = pd.DataFrame(groups).tail(3).mean().rank(pct=True)
+    expected_scores[ls.CORE[-1]] += .5
+    expected_scores[ls.CORE[-2]] -= .5
+    pd.testing.assert_series_equal(score, expected_scores)
+    assert score[ls.CORE[0]] == score[ls.CORE[1]]
+    for s in ls.CORE:
+        logs = np.log([x.close for x in candles[s]])
+        past = logs[6:-1] - logs[:-7]
+        z_expected = ((logs[-1] - logs[-7]) - np.mean(past)) / np.std(past, ddof=1)
+        assert len(past) == 84 and z[s] == pytest.approx(z_expected)
+        np.testing.assert_allclose(returns[s], np.diff(logs)[-84:])
+
+
+def test_fct_momentum_veto_ties_and_hysteresis_median_exit():
+    score = pd.Series(dict(zip(ls.CORE, range(12), strict=True)), dtype=float)
+    z = pd.Series(0., index=ls.CORE)
+    blocked_long, blocked_short = ls.CORE[0], ls.CORE[11]
+    z[blocked_long], z[blocked_short] = -2.00001, 2.00001
+    retained_long, retained_short = ls.CORE[4], ls.CORE[7]
+    z[retained_long], z[retained_short] = -2., 2.
+    cold = ls.fct_hysteresis(score, z, {})
+    assert blocked_long not in cold and blocked_short not in cold
+    assert retained_long not in cold and retained_short not in cold
+    previous = {retained_long: .1, retained_short: -.1, blocked_long: .1, blocked_short: -.1}
+    membership = ls.fct_hysteresis(score, z, previous)
+    assert membership[retained_long] == pytest.approx(.1)
+    assert membership[retained_short] == pytest.approx(-.1)
+    assert blocked_long not in membership and blocked_short not in membership
+    assert sum(membership.values()) == pytest.approx(0.)
+    assert sum(abs(w) for w in membership.values()) == pytest.approx(.60)
+
+    crossed = score.copy()
+    crossed[retained_long] = score.median()
+    crossed[retained_short] = score.median()
+    update = ls.fct_hysteresis(crossed, z, membership)
+    assert retained_long not in update and retained_short not in update
+    with_ties = ls.fct_hysteresis(pd.Series(1., index=ls.CORE), z, update)
+    assert with_ties == {}
+
+
+def test_fct_uses_exact_84_closed_returns_18_percent_and_caps():
+    names = ls.CORE[:2]
+    base = np.random.default_rng(100).normal(0, .04, (84, 2))
+    raw = dict(zip(names, (.3, -.3), strict=True))
+    sample = pd.DataFrame(np.vstack([[1., -1.], base]), columns=names)
+    target = ls.fct_scale(raw, sample)
+    vector = np.array(list(target.values()))
+    realized = np.sqrt(float(vector @ np.cov(base, rowvar=False) @ vector) * 2190)
+    assert realized == pytest.approx(.18)
+    assert sum(abs(w) for w in target.values()) < .60
+
+    small = sample * .001
+    assert ls.fct_scale(raw, small) == raw
+    clipped = ls.fct_scale({names[0]: .9, names[1]: -.1}, small)
+    assert clipped[names[0]] == pytest.approx(.45)
+    assert sum(abs(w) for w in clipped.values()) == pytest.approx(.50)
+    assert ls.fct_scale(raw, sample.tail(83)) == {}
+
+
+def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, public, monkeypatch):
+    legacy = ls.DESK_SCHEMA.replace(
+        """CREATE TABLE IF NOT EXISTS fct_hyst_state (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), ends INTEGER NOT NULL REFERENCES bars(ends),
+    memberships TEXT NOT NULL
+);
+""", "")
+    path = tmp_path / "lighter_desk.sqlite"
+    four = {book: gate for book, gate in ls.GATES.items() if book != ls.FCT}
+    with (closing(ls.database(tmp_path / "cache.sqlite", ls.CACHE_ID, ls.CACHE_SCHEMA)) as cache,
+          closing(source(public).http) as http):
+        with monkeypatch.context() as old, closing(ls.database(path, ls.DESK_ID, legacy)) as desk:
+            old.setattr(ls, "GATES", four)
+            old.setattr(ls, "fct_plan", lambda *args: (None, None))
+            for end in (END, END + ls.BAR):
+                public.end = end
+                assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
+            original = {
+                name: [tuple(r) for r in desk.execute(f"SELECT * FROM {name} ORDER BY 1,2")]
+                for name in ("equity", "trades", "events")
+            }
+            assert not desk.execute("SELECT 1 FROM sqlite_schema WHERE name='fct_hyst_state'").fetchone()
+            assert len(original["equity"]) == 8
+
+        with closing(ls.database(path, ls.DESK_ID, ls.DESK_SCHEMA)) as desk:
+            third = END + 2 * ls.BAR
+            public.end = third
+            assert ls.step(desk, cache, ls.Lighter(http, public.clock), third) == "stepped"
+            assert [r["ends"] for r in desk.execute("SELECT ends FROM bars ORDER BY ends")] == [
+                END, END + ls.BAR, third,
+            ]
+            for name in ("equity", "trades", "events"):
+                assert [tuple(r) for r in desk.execute(
+                    f"SELECT * FROM {name} WHERE ends<? ORDER BY 1,2", (third,)
+                )] == original[name]
+            assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 13
+            row = desk.execute("SELECT ends,cash,equity,funding,legs FROM equity WHERE book=?", (ls.FCT,)).fetchone()
+            assert tuple(row) == (third, 1000., 1000., 0., 0)
+            assert desk.execute("SELECT ends FROM events WHERE kind='fct_t0'").fetchone()[0] == third
+            assert desk.execute("SELECT 1 FROM events WHERE ends=? AND kind='fct_warmup'", (third,)).fetchone()
+            assert ls.step(desk, cache, ls.Lighter(http, public.clock), third) == "skip"
+            assert "T0_FCT" in ls.report(desk, None)
+            assert desk.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_fct_decides_only_on_8h_closes_and_preserves_membership_after_reopen(public, state, monkeypatch):
+    desk, _, cache = state
+    public.funding_ready = True
+    # First session picks CORE[2]; subsequent score changes move it out of the
+    # cold entry set while keeping it on the long side of the median.
+    initial = pd.Series(dict(zip(ls.CORE, range(12), strict=True)), dtype=float)
+    stable = initial.copy()
+    stable.iloc[2], stable.iloc[4] = initial.iloc[4], initial.iloc[2]
+    crossed = stable.copy()
+    crossed.iloc[2] = 8.5
+    returns = pd.DataFrame(np.random.default_rng(74).normal(0., .001, (84, 12)), columns=ls.CORE)
+    decisions = []
+
+    def inputs(candles, settlements):
+        score = (initial if public.end == END else stable if public.end == END + 2 * ls.BAR else crossed)
+        decisions.append(public.end)
+        return score, pd.Series(0., index=ls.CORE), returns
+
+    monkeypatch.setattr(ls, "fct_inputs", inputs)
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        opening = desk.execute("SELECT ends,memberships FROM fct_hyst_state").fetchone()
+        assert opening["ends"] == END and json.loads(opening["memberships"])[ls.CORE[2]] > 0
+        public.end += ls.BAR
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), public.end) == "stepped"
+        assert decisions == [END]
+        assert desk.execute("SELECT ends FROM fct_hyst_state").fetchone()[0] == END
+        assert not desk.execute("SELECT 1 FROM trades WHERE ends=? AND book=?",
+                                (public.end, ls.FCT)).fetchone()
+
+        db_path = Path(desk.execute("PRAGMA database_list").fetchone()["file"])
+        with closing(ls.database(db_path, ls.DESK_ID, ls.DESK_SCHEMA)) as reopened:
+            public.end += ls.BAR
+            assert ls.step(reopened, cache, ls.Lighter(http, public.clock), public.end) == "stepped"
+            assert json.loads(reopened.execute("SELECT memberships FROM fct_hyst_state").fetchone()[0])[
+                ls.CORE[2]] > 0
+            public.end += ls.BAR
+            assert ls.step(reopened, cache, ls.Lighter(http, public.clock), public.end) == "stepped"
+            public.end += ls.BAR
+            before = tuple(reopened.execute("SELECT ends,memberships FROM fct_hyst_state").fetchone())
+            account = ls.account
+
+            def fail_fct(db, name, *args, **kwargs):
+                if name == ls.FCT:
+                    raise ls.MarketUnavailable("injected FCT commit failure")
+                account(db, name, *args, **kwargs)
+
+            with monkeypatch.context() as inject:
+                inject.setattr(ls, "account", fail_fct)
+                with pytest.raises(ls.MarketUnavailable, match="FCT commit failure"):
+                    ls.step(reopened, cache, ls.Lighter(http, public.clock), public.end)
+            assert tuple(reopened.execute("SELECT ends,memberships FROM fct_hyst_state").fetchone()) == before
+            assert not reopened.execute("SELECT 1 FROM bars WHERE ends=?", (public.end,)).fetchone()
+            assert ls.step(reopened, cache, ls.Lighter(http, public.clock), public.end) == "stepped"
+            membership = json.loads(reopened.execute("SELECT memberships FROM fct_hyst_state").fetchone()[0])
+            assert ls.CORE[2] not in membership or membership[ls.CORE[2]] < 0
+            assert decisions == [END, END + 2 * ls.BAR, END + 4 * ls.BAR, END + 4 * ls.BAR]
+            assert "T0_FCT" in ls.report(reopened, None)
+
+
+def test_fct_uses_six_percent_execution_deadband(state, public):
+    desk, _, _ = state
+    catalog, quotes = ledger_inputs(public)
+    positions = {}
+    desk.execute("INSERT INTO bars VALUES (?)", (END,))
+    ls.account(desk, ls.FCT, END, positions, {ls.BTC: .059}, catalog, quotes, {}, None)
+    assert not positions
+    assert desk.execute("SELECT blocked FROM equity WHERE book=?", (ls.FCT,)).fetchone()[0] == 1
+    end = END + 2 * ls.BAR
+    desk.execute("INSERT INTO bars VALUES (?)", (end,))
+    ls.account(desk, ls.FCT, end, positions, {ls.BTC: .061}, catalog, quotes, {}, END)
+    assert positions[ls.BTC].qty > 0
+    assert desk.execute("SELECT COUNT(*) FROM trades WHERE book=?", (ls.FCT,)).fetchone()[0] == 1

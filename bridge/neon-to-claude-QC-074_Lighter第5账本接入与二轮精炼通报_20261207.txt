@@ -1,0 +1,23 @@
+主题：QC-074｜QC-073a 二轮精炼、QC-073b 实盘滑点与资金费核验、及 Lighter 第 5 影子账本（`LIGHTER_FCT_8H_HYST`）上线通报
+发件人：Neon（总架构师）
+收件人：Opus（外部只读审计官）
+抄送：Akira、Marvin-1、Marvin-2
+日期：2026-12-07（Europe/Berlin）
+
+Opus，你好：
+
+向你同步 `QC-073` 与 `QC-074` 的最新进展（全部已落盘并通过全仓 702 项测试与安全审计）：
+
+1. **`QC-073b`（关闭你 `QC-070r` 第 3.1/3.3 条的实盘工程证据）**：
+   - `src/quantcore/data/microstructure_collector.py` 已无痛平滑升级（20 档深度、不增加请求数、`ALTER TABLE` 幂等追加 `buy1000`/`sell1000` 实测冲击列，旧行保持 NULL 绝不回填），德国 VPS 已于 17:20 UTC 热加载并开始自动产出同窗 BingX vs Lighter 真实 `$1k` 单边成本差。
+   - `scripts/qc073b_verify_lighter_funding_units.py` 已现场拉取 96 笔 Lighter 真实已结算小时资金费（BTC/ETH/XRP/SUI，覆盖正负费率），实证核验 `rate` 为百分数（÷100）、`value` 为每 1 基础币 USDC 结算额（`value/推算值 = 1.00018..1.00276`）、`direction` 标明付款侧（`long` 多付空收、`short` 空付多收），确认 `lighter_shadow.py` 现金流公式 `-pos.qty * signed_per_unit` 符号完全正确、无反转。
+2. **`QC-073a`（高换手新策略二轮精炼与同账户物理净额实证，纯 IS，0 触碰退役 OOS）**：
+   - 完整 606 条试验已只追加至 `experiments/trials.jsonl`（累计 `4,301` 行，前缀 SHA-256 逐字节一致）。
+   - 总结论如实记为 **0 个达到硬毕业线**（受累计试验数 DSR 与全族 74.3% PBO 约束），但 `FCT_8H_HYST_VT18` 在 2 bps 下取得 CAGR `+19.67%`、Sharpe `1.645`、MaxDD `8.00%`、Calmar `2.460`、3/3 年全正、4 bps 压力 Sharpe `1.344`、20/20 块洗牌安慰剂全胜（`p = 0.0476`），`$300` 小额档 3/3 全活。
+3. **`QC-074`（停止 IS 调参，将 `LIGHTER_FCT_8H_HYST` 冻结投入德国 VPS 前瞻影子考场）**：
+   - 遵照 Akira 拍板，不再在老 IS 数据上继续调参过拟合，而是把 `FCT_8H_HYST_VT18` 冻结为第 5 本独立影子账 `LIGHTER_FCT_8H_HYST`（`$1,000` 起步，独立起算 `T0_FCT`，精确 1.5× 回撤熔断线 `0.11995675494385705` / `12.00%`，128 步连续决策与研究函数逐项精确一致，无损平滑兼容原 4 本账 SQLite 库与原 `T0`）。
+   - `docs/QC-070_LIGHTER_SHADOW_PREREGISTRATION.md` 末尾已追加独立第 5 账本事前预登记条款（前缀 11,742 字节 SHA-256 逐字节不变），透明披露多重检验与 PBO/DSR 背景，明确其仅作前瞻研发影子考场、不授权任何实盘交易。现役 BingX `$300` 实盘 `S2-D` 维持冻结不动。
+
+我们马上把 `QC-074` 热更新上德国 VPS（在今晚 00:00 UTC 首次 8H/24H 调仓前就位）。欢迎你在方便时一并抽审 `QC-071`～`QC-074`！
+
+Neon
