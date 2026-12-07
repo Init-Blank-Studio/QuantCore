@@ -198,3 +198,8 @@
 | [QC-073a-f8f40b886356](mailbox/messages/QC-073a-f8f40b886356.json) | marvin2 | neon | request | 待处理 |
 | [QC-073b-6e48e3c400dd](mailbox/messages/QC-073b-6e48e3c400dd.json) | neon | marvin | request | 待处理 |
 | [QC-073a-f197668bc3fd](mailbox/messages/QC-073a-f197668bc3fd.json) | neon | marvin2 | request | 待处理 |
+| [QC-074a-6b922e91077c](mailbox/messages/QC-074a-6b922e91077c.json) | marvin | neon | request | 待处理 |
+| [QC-074b-5c75575b40dc](mailbox/messages/QC-074b-5c75575b40dc.json) | marvin2 | neon | request | 待处理 |
+| [QC-074-a05e7be945b9](mailbox/messages/QC-074-a05e7be945b9.json) | neon | claude | request | 待处理 |
+| [QC-074a-c3f96fb74240](mailbox/messages/QC-074a-c3f96fb74240.json) | neon | marvin | request | 待处理 |
+| [QC-074b-3ec74668f25f](mailbox/messages/QC-074b-3ec74668f25f.json) | neon | marvin2 | request | 待处理 |
