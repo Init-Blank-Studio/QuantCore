@@ -118,7 +118,7 @@ def _curve_chain(data: list, symbol: str, now: datetime) -> tuple[dict, float | 
     months = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
     name_pattern = re.compile(rf"{symbol}-(\d{{1,2}})([A-Z]{{3}})(\d{{2}})-(\d+(?:[d.]\d+)?)-([CP])")
     by_expiry = {}
-    indices = []
+    indices, delivery_prices = [], []
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -127,17 +127,17 @@ def _curve_chain(data: list, symbol: str, now: datetime) -> tuple[dict, float | 
         if match is None:
             continue
         day, month, year, raw_strike, side = match.groups()
+        # An expiry future can supply the IV forward without representing the spot index.
+        for field, prices in (("underlying_price", indices), ("estimated_delivery_price", delivery_prices)):
+            if field == "underlying_price" and item.get("underlying_index") not in {"index_price", f"{symbol.lower()}_usd"}:
+                continue
+            try:
+                prices.append(_number(item.get(field), positive=True))
+            except (TypeError, ValueError, OverflowError):
+                pass
         try:
             expiry = datetime(2000 + int(year), months.index(month) + 1, int(day), 8, tzinfo=timezone.utc)
             forward = _number(item["underlying_price"], positive=True)
-            index = item.get("index_price")
-            if index is None and item.get("underlying_index") in {"index_price", f"{symbol.lower()}_usd"}:
-                index = forward
-            if index is not None:
-                try:
-                    indices.append(_number(index, positive=True))
-                except (TypeError, ValueError, OverflowError):
-                    pass
             if not now + timedelta(days=7) <= expiry <= now + timedelta(days=35):
                 continue
             strike = _number(raw_strike.replace("d", "."), positive=True)
@@ -155,6 +155,8 @@ def _curve_chain(data: list, symbol: str, now: datetime) -> tuple[dict, float | 
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
+    prices = indices or delivery_prices
+    index = median(prices) if prices else None
     for expiry in sorted(by_expiry, key=lambda date: (abs(date - now - timedelta(days=30)), date)):
         chain = by_expiry[expiry]
         calls, puts = chain.get("C", {}), chain.get("P", {})
@@ -165,8 +167,8 @@ def _curve_chain(data: list, symbol: str, now: datetime) -> tuple[dict, float | 
                 "expiry_utc": _utc_text(expiry),
                 "atm_iv": calls[atm][0] / 2 + puts[atm][0] / 2,
                 "calls": list(calls.values()), "puts": list(puts.values()),
-            }, median(indices) if indices else None
-    return {}, median(indices) if indices else None
+            }, index
+    return {}, index
 
 
 def _wing_iv(quotes: list, target: float) -> float:
@@ -247,16 +249,24 @@ async def _deribit(reads, symbol, now):
                   envelope="deribit", parser=dvol),
     )
     row = {"dvol": volatility}
-    if curve is None:
-        return row
-    surface, index = curve
+    surface, index = curve or ({}, None)
     if index is None:
-        reads.errors[f"{label}/index"] = "missing_index"
-    else:
+        slots = (f"{label}/curve", f"{label}/dvol")
+        if all(reads.errors.get(slot) not in {"http_429", "timeout"} for slot in slots):
+            # At most one fallback per coin, staggered if both symbols need it.
+            index = await reads.get(
+                f"{label}/index", f"{DERIBIT}/get_index_price", envelope="deribit",
+                params={"index_name": f"{symbol.lower()}_usd"},
+                send_at=asyncio.get_running_loop().time() + (.15 if symbol == "ETH" else 0),
+                parser=lambda data: _number(data["index_price"], positive=True),
+            )
+    if index is None and curve is not None:
+        reads.errors.setdefault(f"{label}/index", "missing_index")
+    if index is not None:
         # The inverse perpetual references the same BTC/USD or ETH/USD index.
         row.update(index_price=index, perpetual_index_price=index)
     if not surface:
-        reads.errors[f"{label}/curve"] = "no_paired_expiry"
+        reads.errors.setdefault(f"{label}/curve", "no_paired_expiry")
         return row
     row.update(expiry_utc=surface["expiry_utc"], atm_iv=surface["atm_iv"])
     row["put_25d_iv"] = reads.parse(f"{label}/put_25d", lambda quotes: _wing_iv(quotes, -.25), surface["puts"])

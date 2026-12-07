@@ -263,3 +263,26 @@ def test_version_guard_and_private_path(workspace, monkeypatch, capsys):
     result = health.health_report(root, db=root / ".env", as_of=AS_OF)
     assert result["GO_LIVE_READINESS"] == "BLOCKED"
     assert "paper_database_unreadable" in result["faults"] and ".env" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("heading,expected,failure", [
+    ("🧪 Canary 演练 · 1A", "WAIT", False),
+    ("❌ Canary 演练失败 · 1A", "WAIT", False),
+    ("", "WAIT", False),
+    ("📈📈📈 Canary 实盘 · 1A", "LIVE_ACTIVE", False),
+    ("❌ Canary 实盘失败 · 1A", "BLOCKED", True),
+])
+def test_live_requires_live_report(workspace, heading, expected, failure):
+    root, _, canary = workspace
+    stamp = health.floor_4h(AS_OF - health.GRACE) - health.BAR
+    with closing(sqlite3.connect(canary)) as db, db:
+        write_book(db, DRY.removesuffix("_dry_run"), [stamp], capital=280)
+    if heading:
+        path = root / "reports/live_canary_report.md"
+        path.parent.mkdir()
+        path.write_text(f"# {heading}\n🕒 2026-12-04 04:10 UTC\n", encoding="utf-8")
+    result = health.health_report(root, as_of=AS_OF)
+    assert result["canary"]["mode"] == "live"
+    assert result["GO_LIVE_READINESS"] == expected
+    assert ("canary_live_report_unverified" in result["waits"]) == (expected == "WAIT")
+    assert ("canary_recent_report_error" in result["faults"]) == failure

@@ -26,6 +26,9 @@ def test_live_health_uses_real_ledger_even_when_rehearsal_is_stale(workspace, ca
         db.conn.execute("UPDATE engine_state SET risk_json = ? WHERE run_id = ?",
                         (json.dumps({"halted": True, "permanent_halt": True}), dry))
         write_book(db.conn, config.run_id, [due - health.BAR, due], capital=300)
+    path = root / config.report_path
+    path.parent.mkdir()
+    path.write_text("# 📈📈📈 Canary 实盘 · S2-D\n", encoding="utf-8")
     report = health.health_report(root, target="S2-D", as_of=AS_OF)
     assert report["GO_LIVE_READINESS"] == "LIVE_ACTIVE"
     assert report["canary"]["run_id"] == config.run_id
@@ -155,6 +158,9 @@ def test_forwards_do_not_masquerade_as_underlying_index(tmp_path, monkeypatch):
     original = market.json
 
     def forwards_only(request):
+        if request.url.path.endswith("/get_index_price"):
+            coin = request.url.params["index_name"]
+            return {"result": {"index_price": 123 if coin == "btc_usd" else 124}}
         result = original(request)
         if request.url.path.endswith("/get_book_summary_by_currency"):
             for row in result["result"]:
@@ -164,8 +170,35 @@ def test_forwards_do_not_masquerade_as_underlying_index(tmp_path, monkeypatch):
     monkeypatch.setattr(market, "json", forwards_only)
     path = tmp_path / "market.db"
     result = run(path, market)
-    for coin in ("BTC", "ETH"):
+    for coin, price in (("BTC", 123), ("ETH", 124)):
         row = get_row(path, C, coin)
-        assert row["index_price"] is None and row["perpetual_index_price"] is None
+        assert row["index_price"] == row["perpetual_index_price"] == price
         assert row["put_25d_iv"] is not None and row["call_25d_iv"] is not None
-        assert result["errors"][f"deribit/{coin}/index"] == "missing_index"
+    assert result["errors"] == {}
+    calls = [(tag[-1], ts) for tag, ts in market.calls if tag[1] == "get_index_price"]
+    assert [coin for coin, _ in calls] == ["btc_usd", "eth_usd"]
+    assert calls[1][1] - calls[0][1] >= .10
+
+
+def test_estimated_delivery_index_is_available_without_iv_surface(tmp_path, monkeypatch):
+    market = MarketFixture()
+    original = market.json
+
+    def delivery_only(request):
+        result = original(request)
+        if request.url.path.endswith("/get_book_summary_by_currency"):
+            for row in result["result"]:
+                row["underlying_index"] = "SYN.EXPIRY"
+                row["estimated_delivery_price"] = 102
+                row["mark_iv"] = None
+        return result
+
+    monkeypatch.setattr(market, "json", delivery_only)
+    path = tmp_path / "market.db"
+    report = run(path, market)
+    assert report["errors"] == {
+        "deribit/BTC/curve": "no_paired_expiry",
+        "deribit/ETH/curve": "no_paired_expiry",
+    }
+    assert all(get_row(path, C, coin)["index_price"] == 102 for coin in ("BTC", "ETH"))
+    assert not any(tag[1] == "get_index_price" for tag, _ in market.calls)

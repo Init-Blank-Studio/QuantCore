@@ -366,7 +366,8 @@ def canary_report_fault(text, previous, as_of):
             return False
         stamp = clock_utc(plain[1] + "+00:00")
     return (stamp <= as_of and (previous is None or stamp >= previous)
-            and ("❌ Canary 失败" in text or "🔎 对账：失败" in text))
+            and (any(marker in text for marker in ("❌ Canary 失败", "❌ Canary 实盘失败",
+                                              "❌ Canary 演练失败", "🔎 对账：失败"))))
 
 
 def canary_score(conn, config, root, as_of):
@@ -413,8 +414,11 @@ def canary_score(conn, config, root, as_of):
     ).fetchone():
         faults.append("canary_pending_order")
     text = optional_text(root, root / config.report_path)
-    dry_report = "🧪 Canary 演练" in text or "QuantCore Canary 演练" in text
-    if not (live and dry_report) and canary_report_fault(text, last, as_of):
+    heading = next((line.removeprefix("# ").strip() for line in text.splitlines() if line.strip()), "")
+    live_report = heading.startswith(("📈📈📈 Canary 实盘", "❌ Canary 实盘失败", "QuantCore Canary 实盘"))
+    if live and not live_report:
+        waits.append("canary_live_report_unverified")
+    elif canary_report_fault(text, last, as_of):
         faults.append("canary_recent_report_error")
     return {"run_id": run_id, "mode": "live" if live else "dry_run",
             "bars_completed": len(stamps), "latest_close_utc": present(close),
@@ -538,6 +542,7 @@ MESSAGES = {
     "canary_snapshot_watermark_mismatch": "Canary 快照与水位不一致",
     "canary_inflight": "Canary 有尚未清理的执行批次",
     "canary_pending_order": "Canary 有待确认订单记录",
+    "canary_live_report_unverified": "实盘账本已启用，尚未找到可确认的实盘战报",
     "canary_recent_report_error": "最新 Canary 战报记录失败或对账异常",
     "invalid_canary_equity": "Canary 资金或回撤数据无效",
 }

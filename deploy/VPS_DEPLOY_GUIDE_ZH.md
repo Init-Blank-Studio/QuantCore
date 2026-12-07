@@ -53,6 +53,22 @@
 
    资金下限触发并全平后，Canary 每 4H 仍可能重复推送资金下限告警。核实挂单、持仓和停机状态后，用 `sudo systemctl stop quantcore-canary.timer` 停掉定时器。
 
+## 重建 VPS 时恢复已批准的 S2-D 实盘覆盖
+
+基础 service 和 timer 保持演练默认。以下两份无密钥 drop-in 备案已批准的 S2-D、双实盘确认和 UTC :01 日程。仅在恢复该实盘实例时安装，先确认旧 VPS 已停、实盘凭据已在新 VPS 独立配置，并通过 S2-D 实盘预检。安装 drop-in 前应暂停新 VPS 的 Canary timer。
+
+```bash
+sudo install -d /etc/systemd/system/quantcore-canary.service.d /etc/systemd/system/quantcore-canary.timer.d
+sudo install -m 0644 deploy/systemd/quantcore-canary.service.live-override.example /etc/systemd/system/quantcore-canary.service.d/override.conf
+sudo install -m 0644 deploy/systemd/quantcore-canary.timer.live-override.example /etc/systemd/system/quantcore-canary.timer.d/override.conf
+sudo systemctl daemon-reload
+systemctl cat quantcore-canary.service quantcore-canary.timer
+systemctl show quantcore-canary.service -p ExecStart
+systemctl show quantcore-canary.timer -p TimersCalendar -p AccuracyUSec -p RandomizedDelayUSec
+```
+
+核对其他 drop-in、运行策略和 UTC :01 调度后，再启用 `quantcore-canary.timer`。密钥继续通过 VPS 权限受限的环境文件提供。
+
 ## 从 Windows 迁移到 VPS
 
 1. 在 Windows 停用纸盘与 Canary 定时任务，删除 Windows Canary 任务并确认没有在途任务。在 VPS 保持 timer 停用。同一个 BingX 账户只由选定的 VPS 实盘实例接管。

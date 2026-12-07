@@ -208,3 +208,13 @@ def test_canary_live_first_bar_and_alerts(tmp_path):
         "🛑 KILL_SWITCH 已启用", "🛑 已永久停机", "⚠️ 仍有剩余仓位",
     ):
         assert line in card
+
+
+@pytest.mark.parametrize("dry,expected", [(False, "实盘"), (True, "演练")])
+def test_canary_failure_uses_visible_first_line(dry, expected):
+    report = format_live_canary_alert({
+        "dry_run": dry, "tier_id": "tsmom_cov_vol_target", "error_type": "CanaryMarketDataError",
+        "timestamp_utc": "2026-12-04T20:01:00+00:00",
+    })
+    assert report.splitlines()[0] == f"❌ Canary {expected}失败 · S2-D · 12-04 21:01"
+    assert "缺失或无效" in report

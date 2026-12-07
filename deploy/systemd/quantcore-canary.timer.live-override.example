@@ -1,0 +1,5 @@
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 00,04,08,12,16,20:01:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0

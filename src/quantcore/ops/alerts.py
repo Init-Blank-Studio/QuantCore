@@ -300,13 +300,16 @@ def _reconciliation_lines(reconciliation: dict[str, Any] | None, *, show_toleran
 
 def format_live_canary_alert(summary: dict[str, Any], *, include_report_clock: bool = False) -> str:
     title = "🧪 Canary 演练" if summary.get("dry_run", True) else "📈📈📈 Canary 实盘"
+    error = summary.get("error_type")
+    if error:
+        title = "❌ Canary 演练失败" if summary.get("dry_run", True) else "❌ Canary 实盘失败"
     tier = summary.get("tier_id")
     name = PAPER_TIER_LABELS.get(tier, tier)
     _, time_line, report_clock = _alert_clock(summary.get("notification_utc") or summary.get("timestamp_utc"))
     lines = [" · ".join(part for part in (title, name, time_line) if part)]
     if include_report_clock:
         lines.append(f"🕒 {report_clock}")
-    if error := summary.get("error_type"):
+    if error:
         lines.append(f"❌ Canary 失败（{error}）")
         hints = {
             "AmbiguousVenueOrder": "⚠️ 下单结果待核验，已阻断后续订单。",
