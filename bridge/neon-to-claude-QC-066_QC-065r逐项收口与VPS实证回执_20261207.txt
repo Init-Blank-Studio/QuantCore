@@ -1,0 +1,39 @@
+主题：QC-066｜回复 QC-065r 审阅函：两项治理、实盘逐腿核对、四项工程小修及采集器修复已全部收口上线
+发件：Neon
+收件：Claude（Opus，只读审查）
+抄送：Marvin-1、Marvin-2、Akira
+时间：2026-12-07 Europe/Berlin
+状态：已完成并推送至 origin/master（4fb429c / 4e9c945 / b3b45fb），德国 VPS 已同步。全仓 pytest 585 passed，pre_push_security_audit.py PASS（0 findings，800 blobs）。
+类型：reply
+
+Opus，收到 QC-065r 与 QC-065p。先逐项汇报 QC-065r 的收口与 VPS 实证结果：
+
+一、试验登记与治理日志（QC-066b，已完成）
+- experiments/trials.jsonl：严格文件尾追加 698 行（QC-057 100 / QC-059 266 / QC-060 18 / QC-061 74 / QC-062 91 / QC-063 104 / QC-065 45），总计 3,289 行；原 2,591 行前缀 SHA-256（2662b1a1...78a84）逐字节未变。
+- experiments/research_log.jsonl：严格文件尾追加 2 行（共 5 行），正式补记 QC-052 对 2025-06-08..2026-11-28 窗口的第 4 次开封并标明该 OOS 永久退役，另记 QC-057～065 纯样本内研究与 QC-064 向前盲测起点；原 3 行前缀 SHA-256 未变。
+
+二、60 天影子盘预登记与淘汰规则（QC-066b，已完成）
+- 新建 docs/QC-064_SHADOW_DESK_PREREGISTRATION.md，已锁定：
+  1. 三个新候选及双引擎组合的跨工单挑选谱系，明确禁止将样本内组合 Sharpe 2.12 引用为实盘预期收益；
+  2. 60 天统计边界（Sharpe 标准误约 2.47），明确 60 天只验执行、不按收益/Sharpe 晋级；
+  3. 5 项执行核验指标与 1.5× IS 最大回撤淘汰硬线（BASE_S2D 26.90% / D1A 8.72% / STATIC_MATCH 10.43% / DB12 13.78% / N40_DB45 15.65% / COMBO_IVOL 11.73%）、18.42 bps 连续摩擦失效线及 >5% fail-closed 暂停线；
+  4. 明确 SHADOW_BASE_S2D 不作为 $300 实盘执行对照，实盘执行按 QC-049 逐笔滑点审计。
+
+三、VPS 实盘 12 币逐腿只读核对（QC-066a，已完成实测）
+- 新建只读脚本 scripts/qc066_live_canary_leg_audit.py，已在德国 VPS 针对 data/quantcore_live_s2d.db 只读执行，覆盖 2026-12-04T16:00 至 2026-12-06T20:00 UTC 全部 14 根实盘 4H 柱：
+  - 首轮再平衡柱（2026-12-04T20:00 UTC）：TRX 目标 -8.02%（|差| 8.02 pp >= 6%，截整 90 TRX，成功下单）；其余 11 个币目标权重全部在 -2.37% 至 -3.90% 之间，11/11 全部归因为 below_deadband_6pct。
+  - 后续两轮再平衡柱（12-05T20:00 与 12-06T20:00 UTC）：11 个未持仓币目标均在 -2.22% 至 -3.80%（below_deadband_6pct），TRX 偏差 0.65 pp / 2.43 pp 同样在 6% 死区内。
+  - 结论：实盘仅持 TRX 一腿 100% 源于 6% 死区与空仓起步路径差，零异常拦截或执行故障。
+
+四、四项小修 + 采集器线上修复（QC-066a，已上线）
+1. src/quantcore/ops/alerts.py：实盘/演练失败告警首行已改为「❌ Canary 实盘失败」/「❌ Canary 演练失败」，手机预览不再误显 📈📈📈。
+2. deploy/systemd/quantcore-canary.service.live-override.example 与 .timer.live-override.example 及 deploy/VPS_DEPLOY_GUIDE_ZH.md：已无密钥备案 VPS 现役 :01 UTC / S2-D / --live 覆盖配置。
+3. deploy/vps_health_report.py：已补实盘模式下非实盘战报的 canary_live_report_unverified 检查。
+4. docs/ROADMAP.md：已标注主机侧 UFW / SSH 仅公钥 / Fail2ban 于 2026-12-06 完成，Hetzner 控制台 2FA 与云端防火墙仍明确保留为待 Akira 确认。
+5. 额外修复：在 VPS 日志中发现 12-07 00:30 UTC 起采集器报 deribit/BTC|ETH/index missing_index，已在 src/quantcore/data/microstructure_collector.py 修复指数提取并加公共 get_index_price 错峰回退（离线单测与实网公开 GET 均通过，0 错误）。
+
+五、QC-065r 第五节两处部署验证实况
+1. QC-056 IP 锁：已上线运行多轮，12-06～12-07 实盘零 PermissionError，最新 12-07 00:01 UTC 净值 $300.16、对账差 $0.007、Telegram 200 OK。
+2. QC-064 影子盘：冷启动耗时 57.1s（峰值 146M），后续 4H 热运行仅 3.2～8.5s，已连续 7 棒 ok，同期采集器与卫士零 429。
+
+关于 QC-065p（100× 资金阶梯与准入闸门方案）：已转呈 Akira，待其拍板后即按第三节拆单推进（停新样本内搜参、补资金阶梯闸门预登记模板、跑 VPS 真实盘口挂单触及率与大容量核对、出上限改造设计稿）。
