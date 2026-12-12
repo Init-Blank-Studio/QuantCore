@@ -41,8 +41,16 @@ class PublicFixture:
 
     def __call__(self, request):
         assert request.method == "GET"
-        assert request.url.host == "mainnet.zklighter.elliot.ai"
         assert "authorization" not in request.headers and "cookie" not in request.headers
+        if request.url.host == "fapi.binance.com":
+            assert request.url.path == "/fapi/v1/klines"
+            params = dict(request.url.params)
+            sym = params.get("symbol", "")
+            rows = getattr(self, "binance_taker", {}).get(sym)
+            if rows is None:
+                return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
+            return httpx.Response(200, json=rows)
+        assert request.url.host == "mainnet.zklighter.elliot.ai"
         endpoint = request.url.path.rsplit("/", 1)[1]
         params = dict(request.url.params)
         self.calls.append((endpoint, params))
@@ -598,12 +606,13 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
 );
 """, "")
     path = tmp_path / "lighter_desk.sqlite"
-    four = {book: gate for book, gate in ls.GATES.items() if book != ls.FCT}
+    four = {book: gate for book, gate in ls.GATES.items() if book not in (ls.FCT, ls.TAKER)}
     with (closing(ls.database(tmp_path / "cache.sqlite", ls.CACHE_ID, ls.CACHE_SCHEMA)) as cache,
           closing(source(public).http) as http):
         with monkeypatch.context() as old, closing(ls.database(path, ls.DESK_ID, legacy)) as desk:
             old.setattr(ls, "GATES", four)
             old.setattr(ls, "fct_plan", lambda *args: (None, None))
+            old.setattr(ls, "taker_plan", lambda *args: None)
             for end in (END, END + ls.BAR):
                 public.end = end
                 assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
@@ -625,13 +634,17 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
                 assert [tuple(r) for r in desk.execute(
                     f"SELECT * FROM {name} WHERE ends<? ORDER BY 1,2", (third,)
                 )] == original[name]
-            assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 13
+            assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == 8 + len(ls.GATES)
             row = desk.execute("SELECT ends,cash,equity,funding,legs FROM equity WHERE book=?", (ls.FCT,)).fetchone()
             assert tuple(row) == (third, 1000., 1000., 0., 0)
+            taker_row = desk.execute("SELECT ends,cash,equity,funding,legs FROM equity WHERE book=?", (ls.TAKER,)).fetchone()
+            assert tuple(taker_row) == (third, 1000., 1000., 0., 0)
             assert desk.execute("SELECT ends FROM events WHERE kind='fct_t0'").fetchone()[0] == third
+            assert desk.execute("SELECT ends FROM events WHERE kind='taker_t0'").fetchone()[0] == third
             assert desk.execute("SELECT 1 FROM events WHERE ends=? AND kind='fct_warmup'", (third,)).fetchone()
             assert ls.step(desk, cache, ls.Lighter(http, public.clock), third) == "skip"
-            assert "T0_FCT" in ls.report(desk, None)
+            rep = ls.report(desk, None)
+            assert "T0_FCT" in rep and "T0_TAKER" in rep
             assert desk.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -708,3 +721,53 @@ def test_fct_uses_six_percent_execution_deadband(state, public):
     ls.account(desk, ls.FCT, end, positions, {ls.BTC: .061}, catalog, quotes, {}, END)
     assert positions[ls.BTC].qty > 0
     assert desk.execute("SELECT COUNT(*) FROM trades WHERE book=?", (ls.FCT,)).fetchone()[0] == 1
+
+
+def test_taker_n40_targets_ranks_top40_and_selects_8l_8s():
+    end = END
+    daily = {}
+    for i in range(45):
+        sym = f"COIN{i:02d}-USDT"
+        qv = 1_000_000.0 * (50 - i)
+        ratio = 0.40 + 0.005 * i
+        rows = [(end - (30 - d) * ls.DAY, qv, qv * ratio) for d in range(30)]
+        daily[sym] = rows
+    weights = ls.taker_n40_targets(daily, end)
+    assert weights is not None and len(weights) == 16
+    longs = sorted(s for s, w in weights.items() if w > 0)
+    shorts = sorted(s for s, w in weights.items() if w < 0)
+    assert shorts == [f"COIN{i:02d}-USDT" for i in range(8)]
+    assert longs == [f"COIN{i:02d}-USDT" for i in range(32, 40)]
+    assert abs(sum(weights.values())) < 1e-12
+    assert abs(sum(abs(w) for w in weights.values()) - 1.0) < 1e-12
+    assert ls.taker_n40_targets({k: daily[k] for k in list(daily)[:15]}, end) is None
+
+
+def test_taker_plan_skips_cleanly_without_breaking_other_books(public, state):
+    desk, _, cache = state
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        assert desk.execute("SELECT COUNT(*) FROM equity").fetchone()[0] == len(ls.GATES)
+        assert desk.execute("SELECT 1 FROM events WHERE ends=? AND kind='taker_skip'", (END,)).fetchone()
+        assert desk.execute("SELECT 1 FROM events WHERE ends=? AND kind='taker_t0'", (END,)).fetchone()
+
+
+def test_taker_n40_executes_16_legs_end_to_end_and_settles_funding(public, state):
+    desk, _, cache = state
+    # Populate 20 eligible Lighter symbols with deterministic closed Binance daily klines
+    crypto_names = [n for n in public.names.values() if n in ls.CRYPTO and n not in ls.EXTREME_FUNDING_CLAMP_EXCLUDE][:20]
+    public.binance_taker = {}
+    for idx, name in enumerate(crypto_names):
+        qv = 1_000_000.0 * (25 - idx)
+        ratio = 0.42 + 0.008 * idx
+        public.binance_taker[name + "USDT"] = [
+            [END - (30 - d) * ls.DAY, "100", "101", "99", "100", "10000",
+             END - (30 - d) * ls.DAY + ls.DAY - 1, f"{qv:.2f}", 100, "5000", f"{qv * ratio:.2f}", "0"]
+            for d in range(30)
+        ]
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        legs = desk.execute("SELECT legs FROM equity WHERE book=? AND ends=?", (ls.TAKER, END)).fetchone()[0]
+        assert legs == 16
+        assert desk.execute("SELECT COUNT(*) FROM trades WHERE book=?", (ls.TAKER,)).fetchone()[0] == 16
+        assert "T0_TAKER" in ls.report(desk, None)

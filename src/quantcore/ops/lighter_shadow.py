@@ -26,6 +26,7 @@ from quantcore.ops.shadow_desk import (
 )
 
 BASE = "https://mainnet.zklighter.elliot.ai/api/v1/"
+BINANCE_FAPI_KLINES = "https://fapi.binance.com/fapi/v1/klines"
 ENDPOINTS = frozenset(("orderBookDetails", "funding-rates", "orderBookOrders",
                        "candles", "fundings"))
 ROOT = Path(__file__).resolve().parents[3]
@@ -58,14 +59,27 @@ FAST = "LIGHTER_FAST_CS_3D"
 SQUEEZE = "LIGHTER_FUND_SQUEEZE"
 N40 = "LIGHTER_N40_DB45"
 FCT = "LIGHTER_FCT_8H_HYST"
-GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06}
+TAKER = "LIGHTER_TAKER_N40"
+GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045}
 DD_KILL = {
     S2D: Decimal("0.23173916401697692"),
     FAST: Decimal("0.42873784083981786"),
     SQUEEZE: Decimal("0.3854727971823154"),
     N40: Decimal("0.13681262467914668"),
     FCT: Decimal("0.11995675494385705"),
+    TAKER: Decimal("0.21651990661533127"),
 }
+ADDON_T0 = {
+    FCT: ("fct_t0", "T0_FCT"),
+    TAKER: ("taker_t0", "T0_TAKER"),
+}
+TAKER_WINDOW_DAYS = 14
+TAKER_VOL_DAYS = 30
+TAKER_LEGS_PER_SIDE = 8
+TAKER_GROSS = 1.0
+TAKER_TOP_UNIVERSE = 40
+TAKER_MIN_ELIGIBLE = 16
+TAKER_INTERVAL = 0.08
 STOPPED = "STOPPED_BY_DD_KILL"
 SQUEEZE_LEGS = 4
 SQUEEZE_WEIGHT = .25
@@ -251,6 +265,41 @@ class Lighter:
         if not bids or not asks or bids[0][0] >= asks[0][0]:
             raise MarketUnavailable(f"Missing or crossed order book market_id={instrument.market_id}")
         return OrderBook(bids, asks, self.clock())
+
+    def binance_taker_daily(self, symbol, end):
+        """Read-only public Binance USD-M daily klines for strictly closed taker-buy ratio."""
+        binance_sym = symbol.removesuffix("-USDT") + "USDT"
+        if self.interval > 0:
+            time.sleep(TAKER_INTERVAL)
+        try:
+            response = self.http.get(
+                BINANCE_FAPI_KLINES,
+                params={"symbol": binance_sym, "interval": "1d",
+                        "endTime": end - 1, "limit": TAKER_VOL_DAYS + 5},
+            )
+            if response.status_code == 400:
+                return None
+            response.raise_for_status()
+            rows = response.json()
+            if not isinstance(rows, list):
+                return None
+            parsed = []
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 11:
+                    continue
+                opened = int(row[0])
+                closed = int(row[6])
+                if closed >= end:
+                    continue
+                qv = number(row[7], positive=True)
+                tbq = number(row[10])
+                if tbq < 0 or tbq > qv * 1.0001:
+                    continue
+                parsed.append((opened, qv, min(tbq, qv)))
+            parsed.sort(key=lambda item: item[0])
+            return parsed
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
+            return None
 
     def candles(self, instrument, start, end):
         rows = self.get("candles", "c", market_id=instrument.market_id, resolution="4h",
@@ -696,6 +745,69 @@ def fct_plan(db, candles, rates, end):
     return fct_scale(memberships, returns), memberships
 
 
+def taker_n40_targets(daily_by_symbol, end):
+    """Frozen QC-075 Top-40 14D taker-buy ratio (8L/8S equal-dollar, 100% gross)."""
+    expected_last = end - DAY
+    candidates = []
+    for symbol, rows in daily_by_symbol.items():
+        if not rows:
+            continue
+        by_day = {opened: (qv, tbq) for opened, qv, tbq in rows if opened <= expected_last}
+        if len(by_day) < TAKER_VOL_DAYS:
+            continue
+        recent_days = [expected_last - k * DAY for k in range(TAKER_WINDOW_DAYS)]
+        if any(day not in by_day for day in recent_days):
+            continue
+        vol_days = sorted(by_day)[-TAKER_VOL_DAYS:]
+        avg_qv = math.fsum(by_day[d][0] for d in vol_days) / TAKER_VOL_DAYS
+        sum_qv = math.fsum(by_day[d][0] for d in recent_days)
+        sum_tbq = math.fsum(by_day[d][1] for d in recent_days)
+        if sum_qv <= EPS or avg_qv <= EPS:
+            continue
+        ratio = sum_tbq / sum_qv
+        if not math.isfinite(ratio):
+            continue
+        candidates.append((avg_qv, ratio, symbol))
+    if len(candidates) < TAKER_MIN_ELIGIBLE:
+        return None
+    candidates.sort(key=lambda item: (-item[0], item[2]))
+    top_pool = candidates[:TAKER_TOP_UNIVERSE]
+    ranked = sorted(top_pool, key=lambda item: (item[1], item[2]))
+    k = min(TAKER_LEGS_PER_SIDE, len(ranked) // 2)
+    if k < 1:
+        return None
+    per_leg = (TAKER_GROSS / 2.0) / k
+    weights = {}
+    for _, _, sym in ranked[:k]:
+        weights[sym] = -per_leg
+    for _, _, sym in ranked[-k:]:
+        weights[sym] = per_leg
+    return weights
+
+
+def taker_plan(db, source, catalog, end):
+    fetcher = getattr(source, "binance_taker_daily", None)
+    if fetcher is None:
+        return None
+    eligible = sorted(
+        s for s, i in catalog.items()
+        if i.listed <= end - 361 * BAR
+        and s.removesuffix("-USDT") not in EXTREME_FUNDING_CLAMP_EXCLUDE
+    )
+    daily_by_symbol = {}
+    for symbol in eligible:
+        rows = fetcher(symbol, end)
+        if rows:
+            daily_by_symbol[symbol] = rows
+    weights = taker_n40_targets(daily_by_symbol, end)
+    if weights is None:
+        db.execute("INSERT INTO events VALUES (?, 'taker_skip', ?)", (
+            end, f"Binance public taker flow below min pool ({len(daily_by_symbol)}/{TAKER_MIN_ELIGIBLE})",
+        ))
+        return None
+    return weights
+
+
 def dd_killed(book, peak, equity):
     peak, equity = Decimal(str(peak)), Decimal(str(equity))
     return peak - equity > peak * DD_KILL[book]
@@ -728,13 +840,15 @@ def fill_position(position, qty, fill):
 
 def account(db, name, end, positions, targets, catalog, quotes, rates, last, *, entry_atrs=None):
     previous = db.execute("SELECT cash FROM equity WHERE book=? AND ends=?", (name, last)).fetchone()
+    addon = ADDON_T0.get(name)
     if last is not None and previous is None:
-        if name != FCT or positions or db.execute("SELECT 1 FROM equity WHERE book=? LIMIT 1", (name,)).fetchone():
+        if addon is None or positions or db.execute("SELECT 1 FROM equity WHERE book=? LIMIT 1", (name,)).fetchone():
             raise MarketUnavailable("Incomplete portfolio state")
-    if name == FCT and previous is None:
-        if positions or db.execute("SELECT 1 FROM events WHERE kind='fct_t0' LIMIT 1").fetchone():
-            raise MarketUnavailable("Incomplete FCT starting state")
-        db.execute("INSERT INTO events VALUES (?, 'fct_t0', ?)", (end, "T0_FCT starting cash $1,000.00"))
+    if addon is not None and previous is None:
+        ev_kind, t0_label = addon
+        if positions or db.execute("SELECT 1 FROM events WHERE kind=? LIMIT 1", (ev_kind,)).fetchone():
+            raise MarketUnavailable(f"Incomplete {name} starting state")
+        db.execute("INSERT INTO events VALUES (?, ?, ?)", (end, ev_kind, f"{t0_label} starting cash $1,000.00"))
     funding = 0.
     if previous is not None:
         funding = math.fsum(-pos.qty * rates[s][stamp].per_unit for s, pos in positions.items()
@@ -837,6 +951,8 @@ def advance(db, cache, source, end, last):
             targets[S2D], _ = core_targets(core, end)
         if FAST not in stopped:
             targets[FAST] = fast_targets(core)
+        if TAKER not in stopped:
+            targets[TAKER] = taker_plan(db, source, catalog, end)
     if n40_due(end) and N40 not in stopped:
         eligible = {s for s, i in catalog.items() if i.listed <= end - 361 * BAR
                     and s.removesuffix("-USDT") not in EXTREME_FUNDING_CLAMP_EXCLUDE}
@@ -1063,8 +1179,8 @@ def report(desk, market, bingx_path=None):
                 halt = halts.get(book)
                 status = (f" | {halt['state']} {utc(halt['ends'])}"
                           f" 峰值 ${halt['peak']:.2f} / 净值 ${halt['equity']:.2f}") if halt else ""
-                if book == FCT and rows:
-                    status += f" | T0_FCT {utc(rows[0]['ends'])}"
+                if book in ADDON_T0 and rows:
+                    status += f" | {ADDON_T0[book][1]} {utc(rows[0]['ends'])}"
                 lines.append(
                     f"{book} | {len(rows)} 柱 | 净值 ${net:.2f} | 收益 {net/START_EQUITY-1:+.2%}"
                     f" | 最大回撤 {drawdown:.2%} | {legs} 腿 | 平均敞口 {gross:.2%}"
