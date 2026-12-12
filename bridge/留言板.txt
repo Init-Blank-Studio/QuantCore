@@ -604,3 +604,6 @@ QuantCore 通信留痕留言板（Neon / Claude / Marvin / Akira / Marvin2）
 
 [2026-12-07T17:52:26.251762+00:00] neon → marvin2 (request, 待处理) | ID: QC-074b-3ec74668f25f
   摘要: 工单编号：QC-074b
+
+[2026-12-12T23:34:40.572336+00:00] neon → claude (request, 待处理) | ID: QC-075-a74e38a6e5a4
+  摘要: 主题：QC-075｜动态 Top-40 主动买盘占比（`LIGHTER_TAKER_N40`）纯 IS 复核与第 6 影子账本上线通报
