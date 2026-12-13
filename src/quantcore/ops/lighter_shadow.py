@@ -27,6 +27,8 @@ from quantcore.ops.shadow_desk import (
 
 BASE = "https://mainnet.zklighter.elliot.ai/api/v1/"
 BINANCE_FAPI_KLINES = "https://fapi.binance.com/fapi/v1/klines"
+BINANCE_FAPI_LSR = "https://fapi.binance.com/futures/data/globalLongShortAccountRatio"
+BINANCE_FAPI_OI = "https://fapi.binance.com/futures/data/openInterestHist"
 ENDPOINTS = frozenset(("orderBookDetails", "funding-rates", "orderBookOrders",
                        "candles", "fundings"))
 ROOT = Path(__file__).resolve().parents[3]
@@ -60,7 +62,9 @@ SQUEEZE = "LIGHTER_FUND_SQUEEZE"
 N40 = "LIGHTER_N40_DB45"
 FCT = "LIGHTER_FCT_8H_HYST"
 TAKER = "LIGHTER_TAKER_N40"
-GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045}
+OILSR = "LIGHTER_OI_LSR_12C"
+SUPER5 = "LIGHTER_SUPER_5_NET"
+GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045, OILSR: .045, SUPER5: .025}
 DD_KILL = {
     S2D: Decimal("0.23173916401697692"),
     FAST: Decimal("0.42873784083981786"),
@@ -68,11 +72,18 @@ DD_KILL = {
     N40: Decimal("0.13681262467914668"),
     FCT: Decimal("0.11995675494385705"),
     TAKER: Decimal("0.21651990661533127"),
+    OILSR: Decimal("0.37768147241795663"),
+    SUPER5: Decimal("0.40000000000000000"),
 }
 ADDON_T0 = {
     FCT: ("fct_t0", "T0_FCT"),
     TAKER: ("taker_t0", "T0_TAKER"),
+    OILSR: ("oilsr_t0", "T0_OILSR"),
+    SUPER5: ("super5_t0", "T0_SUPER5"),
 }
+SUPER5_SLEEVES = (S2D, N40, FCT, TAKER, OILSR)
+SUPER5_TARGET_GROSS = 2.0
+SUPER5_MAX_GROSS = 3.0
 TAKER_WINDOW_DAYS = 14
 TAKER_VOL_DAYS = 30
 TAKER_LEGS_PER_SIDE = 8
@@ -298,6 +309,39 @@ class Lighter:
                 parsed.append((opened, qv, min(tbq, qv)))
             parsed.sort(key=lambda item: item[0])
             return parsed
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
+            return None
+
+    def binance_oi_lsr_daily(self, symbol, end):
+        """Read-only public Binance USD-M daily L/S account ratio & OI history strictly < end."""
+        binance_sym = symbol.removesuffix("-USDT") + "USDT"
+        if self.interval > 0:
+            time.sleep(TAKER_INTERVAL)
+        try:
+            r_lsr = self.http.get(
+                BINANCE_FAPI_LSR,
+                params={"symbol": binance_sym, "period": "1d", "endTime": end - 1, "limit": 10},
+            )
+            r_oi = self.http.get(
+                BINANCE_FAPI_OI,
+                params={"symbol": binance_sym, "period": "1d", "endTime": end - 1, "limit": 10},
+            )
+            if r_lsr.status_code == 400 or r_oi.status_code == 400:
+                return None
+            r_lsr.raise_for_status()
+            r_oi.raise_for_status()
+            lsr_rows, oi_rows = r_lsr.json(), r_oi.json()
+            if not isinstance(lsr_rows, list) or not isinstance(oi_rows, list):
+                return None
+            lsr = sorted(
+                (int(row["timestamp"]), number(row["longShortRatio"], positive=True))
+                for row in lsr_rows if int(row["timestamp"]) < end
+            )
+            oi = sorted(
+                (int(row["timestamp"]), number(row["sumOpenInterestValue"], positive=True))
+                for row in oi_rows if int(row["timestamp"]) < end
+            )
+            return (lsr, oi) if len(lsr) >= 7 and len(oi) >= 8 else None
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
             return None
 
@@ -808,6 +852,91 @@ def taker_plan(db, source, catalog, end):
     return weights
 
 
+def oi_lsr_targets(candles, metrics_by_symbol):
+    """Frozen QC-076b/077 Engine #5: 7D negated retail L/S ratio + 7D sign(ret)*OI_chg (3L/3S, 100% gross)."""
+    lsr_vals, oi_vals = {}, {}
+    for sym, pair in metrics_by_symbol.items():
+        if sym not in candles or len(candles[sym]) < 43:
+            continue
+        lsr_rows, oi_rows = pair
+        if len(lsr_rows) < 7 or len(oi_rows) < 8:
+            continue
+        lsr_mean = math.fsum(v for _, v in lsr_rows[-7:]) / 7.0
+        oi_now, oi_prev = oi_rows[-1][1], oi_rows[-8][1]
+        if oi_prev <= EPS:
+            continue
+        oi_chg = oi_now / oi_prev - 1.0
+        ret7 = candles[sym][-1].close / candles[sym][-43].close - 1.0
+        sign_r = 1.0 if ret7 > 0 else (-1.0 if ret7 < 0 else 0.0)
+        lsr_vals[sym] = -lsr_mean
+        oi_vals[sym] = sign_r * oi_chg
+    if len(lsr_vals) < 6:
+        return None
+    s_lsr = pd.Series(lsr_vals).rank(pct=True)
+    s_oi = pd.Series(oi_vals).rank(pct=True)
+    score = (s_lsr + s_oi).dropna()
+    if len(score) < 6:
+        return None
+    ordered = sorted(score.index, key=lambda s: (float(score[s]), s))
+    k = min(3, len(ordered) // 2)
+    per_leg = 0.5 / k
+    weights = {}
+    for sym in ordered[:k]:
+        weights[sym] = -per_leg
+    for sym in ordered[-k:]:
+        weights[sym] = per_leg
+    return weights
+
+
+def oi_lsr_plan(db, source, core, end):
+    fetcher = getattr(source, "binance_oi_lsr_daily", None)
+    if fetcher is None:
+        return None
+    metrics = {}
+    for sym in CORE:
+        res = fetcher(sym, end)
+        if res is not None:
+            metrics[sym] = res
+    weights = oi_lsr_targets(core, metrics)
+    if weights is None:
+        db.execute("INSERT INTO events VALUES (?, 'oilsr_skip', ?)", (
+            end, f"Binance public OI/LSR below min pool ({len(metrics)}/6)",
+        ))
+        return None
+    return weights
+
+
+def super5_net_targets(targets, positions, core, db):
+    """Single-account netted 5-engine super-portfolio scaled to 2.0x gross (capped 3.0x)."""
+    active_sleeves = []
+    for book in SUPER5_SLEEVES:
+        t = targets.get(book)
+        if t is not None:
+            active_sleeves.append(t)
+        elif positions.get(book):
+            # Preserve active sleeve holdings (e.g. N40 between 72H rebalances) using last book equity
+            row = db.execute("SELECT equity FROM equity WHERE book=? ORDER BY ends DESC LIMIT 1", (book,)).fetchone()
+            eq = float(row["equity"]) if row is not None and row["equity"] > EPS else START_EQUITY
+            approx = {}
+            for sym, pos in positions[book].items():
+                px = core[sym][-1].close if sym in core and core[sym] else pos.entry
+                approx[sym] = pos.qty * px / eq
+            if approx:
+                active_sleeves.append(approx)
+    if not active_sleeves:
+        return None
+    net = defaultdict(float)
+    w_sleeve = 1.0 / len(active_sleeves)
+    for sleeve in active_sleeves:
+        for sym, wt in sleeve.items():
+            net[sym] += w_sleeve * wt
+    gross = math.fsum(abs(v) for v in net.values())
+    if gross <= EPS:
+        return {}
+    scale = min(SUPER5_TARGET_GROSS / gross, SUPER5_MAX_GROSS / gross)
+    return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
+
+
 def dd_killed(book, peak, equity):
     peak, equity = Decimal(str(peak)), Decimal(str(equity))
     return peak - equity > peak * DD_KILL[book]
@@ -953,6 +1082,8 @@ def advance(db, cache, source, end, last):
             targets[FAST] = fast_targets(core)
         if TAKER not in stopped:
             targets[TAKER] = taker_plan(db, source, catalog, end)
+        if OILSR not in stopped:
+            targets[OILSR] = oi_lsr_plan(db, source, core, end)
     if n40_due(end) and N40 not in stopped:
         eligible = {s for s, i in catalog.items() if i.listed <= end - 361 * BAR
                     and s.removesuffix("-USDT") not in EXTREME_FUNDING_CLAMP_EXCLUDE}
@@ -988,6 +1119,8 @@ def advance(db, cache, source, end, last):
     memberships = None
     if fct_core:
         targets[FCT], memberships = fct_plan(db, core, rates, end)
+    if end % DAY == 0 and SUPER5 not in stopped:
+        targets[SUPER5] = super5_net_targets(targets, positions, core, db)
 
     symbols = held.union(*(weights.keys() for weights in targets.values() if weights is not None))
     require_symbols(catalog, symbols)

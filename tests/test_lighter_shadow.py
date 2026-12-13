@@ -43,13 +43,20 @@ class PublicFixture:
         assert request.method == "GET"
         assert "authorization" not in request.headers and "cookie" not in request.headers
         if request.url.host == "fapi.binance.com":
-            assert request.url.path == "/fapi/v1/klines"
             params = dict(request.url.params)
             sym = params.get("symbol", "")
-            rows = getattr(self, "binance_taker", {}).get(sym)
-            if rows is None:
-                return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
-            return httpx.Response(200, json=rows)
+            if request.url.path == "/fapi/v1/klines":
+                rows = getattr(self, "binance_taker", {}).get(sym)
+                if rows is None:
+                    return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
+                return httpx.Response(200, json=rows)
+            if request.url.path == "/futures/data/globalLongShortAccountRatio":
+                rows = getattr(self, "binance_lsr", {}).get(sym)
+                return httpx.Response(200, json=rows) if rows is not None else httpx.Response(400)
+            if request.url.path == "/futures/data/openInterestHist":
+                rows = getattr(self, "binance_oi", {}).get(sym)
+                return httpx.Response(200, json=rows) if rows is not None else httpx.Response(400)
+            raise AssertionError(f"Unexpected Binance path: {request.url.path}")
         assert request.url.host == "mainnet.zklighter.elliot.ai"
         endpoint = request.url.path.rsplit("/", 1)[1]
         params = dict(request.url.params)
@@ -606,13 +613,15 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
 );
 """, "")
     path = tmp_path / "lighter_desk.sqlite"
-    four = {book: gate for book, gate in ls.GATES.items() if book not in (ls.FCT, ls.TAKER)}
+    four = {book: gate for book, gate in ls.GATES.items() if book not in ls.ADDON_T0}
     with (closing(ls.database(tmp_path / "cache.sqlite", ls.CACHE_ID, ls.CACHE_SCHEMA)) as cache,
           closing(source(public).http) as http):
         with monkeypatch.context() as old, closing(ls.database(path, ls.DESK_ID, legacy)) as desk:
             old.setattr(ls, "GATES", four)
             old.setattr(ls, "fct_plan", lambda *args: (None, None))
             old.setattr(ls, "taker_plan", lambda *args: None)
+            old.setattr(ls, "oi_lsr_plan", lambda *args: None)
+            old.setattr(ls, "super5_net_targets", lambda *args: None)
             for end in (END, END + ls.BAR):
                 public.end = end
                 assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
@@ -771,3 +780,28 @@ def test_taker_n40_executes_16_legs_end_to_end_and_settles_funding(public, state
         assert legs == 16
         assert desk.execute("SELECT COUNT(*) FROM trades WHERE book=?", (ls.TAKER,)).fetchone()[0] == 16
         assert "T0_TAKER" in ls.report(desk, None)
+
+
+def test_oi_lsr_and_super5_net_execute_cleanly(public, state):
+    desk, _, cache = state
+    public.binance_lsr = {}
+    public.binance_oi = {}
+    for idx, sym in enumerate(ls.CORE):
+        bsym = sym.removesuffix("-USDT") + "USDT"
+        ratio = 0.8 + 0.15 * idx
+        public.binance_lsr[bsym] = [
+            {"timestamp": END - (10 - d) * ls.DAY, "longShortRatio": f"{ratio:.4f}"}
+            for d in range(10)
+        ]
+        public.binance_oi[bsym] = [
+            {"timestamp": END - (10 - d) * ls.DAY, "sumOpenInterestValue": f"{1e8 * (1 + 0.01 * (idx - 5) * d / 10):.2f}"}
+            for d in range(10)
+        ]
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        oi_legs = desk.execute("SELECT legs FROM equity WHERE book=? AND ends=?", (ls.OILSR, END)).fetchone()[0]
+        s5_legs = desk.execute("SELECT legs FROM equity WHERE book=? AND ends=?", (ls.SUPER5, END)).fetchone()[0]
+        assert oi_legs == 6
+        assert s5_legs >= 6
+        rep = ls.report(desk, None)
+        assert "T0_OILSR" in rep and "T0_SUPER5" in rep
