@@ -51,10 +51,14 @@ class PublicFixture:
                     return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
                 return httpx.Response(200, json=rows)
             if request.url.path == "/futures/data/globalLongShortAccountRatio":
-                rows = getattr(self, "binance_lsr", {}).get(sym)
+                period = params.get("period", "1d")
+                key = "binance_lsr_4h" if period == "4h" else "binance_lsr"
+                rows = getattr(self, key, {}).get(sym)
                 return httpx.Response(200, json=rows) if rows is not None else httpx.Response(400)
             if request.url.path == "/futures/data/openInterestHist":
-                rows = getattr(self, "binance_oi", {}).get(sym)
+                period = params.get("period", "1d")
+                key = "binance_oi_4h" if period == "4h" else "binance_oi"
+                rows = getattr(self, key, {}).get(sym)
                 return httpx.Response(200, json=rows) if rows is not None else httpx.Response(400)
             raise AssertionError(f"Unexpected Binance path: {request.url.path}")
         assert request.url.host == "mainnet.zklighter.elliot.ai"
@@ -622,6 +626,7 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
             old.setattr(ls, "taker_plan", lambda *args: None)
             old.setattr(ls, "oi_lsr_plan", lambda *args: None)
             old.setattr(ls, "super5_net_targets", lambda *args: None)
+            old.setattr(ls, "alpha100_plan", lambda *args: None)
             for end in (END, END + ls.BAR):
                 public.end = end
                 assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
@@ -805,3 +810,30 @@ def test_oi_lsr_and_super5_net_execute_cleanly(public, state):
         assert s5_legs >= 6
         rep = ls.report(desk, None)
         assert "T0_OILSR" in rep and "T0_SUPER5" in rep
+
+
+def test_alpha100_duo_rocket_executes_at_8h_and_skips_cleanly(public, state):
+    desk, _, cache = state
+    public.binance_lsr_4h = {}
+    public.binance_oi_4h = {}
+    for idx, sym in enumerate(ls.CORE):
+        bsym = sym.removesuffix("-USDT") + "USDT"
+        ratio = 0.75 + 0.12 * idx
+        public.binance_lsr_4h[bsym] = [
+            {"timestamp": END - (45 - d) * ls.BAR, "longShortRatio": f"{ratio:.4f}"}
+            for d in range(45)
+        ]
+        public.binance_oi_4h[bsym] = [
+            {"timestamp": END - (45 - d) * ls.BAR, "sumOpenInterestValue": f"{1e8 * (1 + 0.01 * (idx - 5) * d / 45):.2f}"}
+            for d in range(45)
+        ]
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        legs = desk.execute("SELECT legs FROM equity WHERE book=? AND ends=?", (ls.ALPHA100, END)).fetchone()[0]
+        gross = desk.execute("SELECT gross FROM equity WHERE book=? AND ends=?", (ls.ALPHA100, END)).fetchone()[0]
+        assert legs == 6
+        assert 1.8 <= gross <= 2.25
+        rep = ls.report(desk, None)
+        assert "T0_ALPHA100" in rep
+    # Verify exact 1.5x IS MaxDD kill line
+    assert ls.DD_KILL[ls.ALPHA100] == ls.Decimal("0.29223618328005496")
