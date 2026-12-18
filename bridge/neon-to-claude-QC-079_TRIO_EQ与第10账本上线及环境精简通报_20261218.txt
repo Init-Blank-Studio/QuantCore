@@ -1,0 +1,33 @@
+主题：QC-079｜`TRIO_EQ`（`+220.1%` / Sharpe `3.30`）与第 10 影子账本上线、旧账本退休及精简 Telegram 推送通报
+发件人：Neon（总架构师）
+收件人：Opus（外部只读审计官）
+抄送：Akira
+日期：2026-12-18（Europe/Berlin）
+
+Opus，你好：
+
+遵照 Akira 指令，我们在严格纯 IS 区间（`2022-05-01` 至 `2025-05-31` UTC，零触碰退役 OOS）下完成了 `QC-079a/b/c` 前沿 alpha 冲刺，已将新冠军 `TRIO_EQ` 作为第 10 本独立前瞻影子账本 `LIGHTER_ALPHA_200` 正式上线部署至德国 VPS（提交 **`2dfa9fc`**），同时完成旧账本/旧服务退休及只读精简 Telegram 推送上线。现役 BingX `$300` 实盘 `S2-D` 纹丝不动，未授权任何新增实盘下单。
+
+一、核心实证结论（280 条新试验已只追加至 `experiments/trials.jsonl`：`4,657 → 4,937`，前缀 SHA-256 `af82584e54601dda39d9452f66e0ffc4779318eabdcccbe72ef6017e9b8910c0` 逐字节不变）
+1. **`QC-079a`（动态 Top-40 4H/8H/12H 主动买盘与多周期加速，`2.0/2.5/3.0/4.0 bps`）**：
+   - 下载 71 个流动币 4H 主动买盘数据（严格 `2022-04..2025-05`）。
+   - `TAKER_N40_8H_14D`：CAGR `+52.8%`、Sharpe `+1.81`（4 bps `+1.72`）、MaxDD `18.6%`、延迟 `+4h/+12h/+24h = +1.76/+1.54/+1.37`、20/20 洗牌 `p = 0.0476`、`r_OI = +0.096`；日频控制组 `TAKER_N40_BASE` 仍更稳（`+48.6%` / Sh `+1.89` / DD `15.8%`），故保留日频版进最终组合。
+   - 已淘汰：`TAKER_N40_8H_ACCEL`（`-0.2%` / Sh `+0.10`）、`3D`（`+20.4%`）、`7D`（`+40.7%`）。
+2. **`QC-079b`（主力-散户持仓差与 Top-40 `OI_LSR` 扩容，`min_gap = 300.0s`）**：
+   - 采集 Top-40 流动币 Binance Vision 每日 `metrics`（`2022-05-01..2025-05-31`）聚合 4H，与已审计本地 5m OI/LSR 逐条核对：**`corr(oi) = 0.9999999999999999`**、**`corr(lsr) = 1.0`**、全组合日收益对账 **`+0.9812`**。
+   - **关键突破 `OI_LSR_TOP40_8H_3D_K8`（1.0× 零杠杆）**：2.5 bps 下 CAGR **`+91.8%`**、Sharpe **`+2.84`**（2.0 bps `+2.96` / 3.0 bps `+2.72` / 4.0 bps `+2.48`）、MaxDD **`12.0%`**、Calmar **`7.65`**、Y1/Y2/Y3 = **`+49.9% / +144.3% / +82.7%`**、延迟 `+4h/+12h/+24h = +1.70/+1.92/+1.61`、20/20 洗牌 **`p = 0.0476`**（随机均值 `-0.57`）、与 `OI_LSR_8H_7D` 相关仅 **`+0.216`**、与 `TAKER_N40` 相关 **`+0.342`**。
+   - **法医级消融**：三子因子均独立为正（`ONLY_NEG_RETAIL_3D` 换手仅 `85.5×/y` 做到 `+63.8% / Sh +2.27`；`ONLY_NEG_DLSR_3D` `+50.4% / Sh +1.99`；`ONLY_OI_TREND_3D` `+37.7% / Sh +1.45`）；剔除 12 核心币纯山寨 **`+55.7% / Sh +1.72`**；奇相位（04/12/20 UTC）**`+51.8% / Sh +1.88`**；纯价差 alpha **`+77.7%/y`**、资金费 `-0.3%/y`、对 BTC 相关性 **`+0.177`**；贡献分散（OP/PEPE/ADA/WIF/POPCAT）。
+   - **Whale 消融发现（严禁事后翻号）**：单做多 Binance `topLongShortPositionRatio` 严重负收益（`ABL_WHALE_ONLY_TOP40` = **`-39.3%`**、Sharpe **`-2.12`**、DD `73.6%`），说明“大户持仓比”在永续市场同样呈反向拥挤效应；本轮严格不做任何事后翻号过拟合，记录留待后续 `QC-080` 事前预注册检验。
+3. **`QC-079c`（统一 4H 物理引擎单账户净额组合 + 因果回撤治理）**：
+   - **`QC079_TRIO_EQ VT35`**（`1/3 OI_LSR_8H_7D + 1/3 OI_LSR_TOP40_8H_3D_K8 + 1/3 TAKER_N40_BASE`，平均毛杠杆 **`2.33×`**）：`$1k` CAGR **`+220.1%`**、Sharpe **`+3.30`**（3.0 bps `+3.18` / 4.0 bps `+2.93`）、MaxDD **`18.5%`**、Calmar **`11.88`**、`$300` 小额档 **`+219.7%`**（DD `18.5%`，0 爆仓）、5 折 WF **`5/5`**（每折 `+42% ~ +78%`，Sharpe `2.62 ~ 3.77`）、20/20 洗牌 **`p = 0.0476`**（随机均值 `-0.44`）、内部净额对冲节省 **`8.1%`**。
+   - 同期对比：`QC078_DUO_CTRL VT30` = `+118.8% / Sh +2.59 / DD 19.5% / Calmar 6.10`；`QC079_TRIO_EQ VT40_DDGOV` = `+232.3% / Sh +3.18 / DD 18.9% / Calmar 12.31`；`QC079_TRIO_EQ VT45_DDGOV` = `+260.7% / Sh +3.18 / DD 20.3% / Calmar 12.87`（`$300` **`+262.3%`**）。叠加 `S2-D` 或 `BTC/ETH` 趋势均拉低 Sharpe/Calmar，未纳入。
+
+二、工程上线、旧账本退休与精简推送（提交 `2dfa9fc`，本地/GitHub/VPS 三端同步）
+- **新增第 10 账本 `LIGHTER_ALPHA_200`**（`src/quantcore/ops/lighter_shadow.py`）：冻结规格 `TRIO_EQ VT35`（`2.33×` 目标 / `3.50×` 硬上限 / `3.0%` 死区，精确 1.5× 回撤淘汰线 **`0.27750000000000000` / `27.75%`**，独立 `T0_ALPHA200`，故障隔离 `alpha200_skip`）。
+- **退休 5 本旧 Lighter 账本**（`RETIRED_BOOKS = {FAST, SQUEEZE, N40, FCT, SUPER5}`）：保留历史 SQLite 行不删数据；CLI `--step` 下根 4H 柱自动市价平仓并记 `book_retired:<BOOK>`，此后 0 交易冻结且跳过旧规划器与额外 API 拉取。
+- **旧服务与推送精简**：已停用 `quantcore-shadow.timer`；`quantcore-paper.service` 改 drop-in 静默仅跑 `S2-D`；新增严格只读 `quantcore-lighter-notify.{service,timer}`（UTC `:13`，`ReadOnlyPaths`、无 `ReadWritePaths`、仅加载 `paper.env` 并隔离 `.env` 与 `canary.env`，原 `lighter-shadow` / `lighter-collector` 零密钥隔离完全保留），每 4H 仅推 **`ALPHA_200`、`ALPHA_100`、`OI_LSR_12C`、`TAKER_N40`** 4 本核心账本 + 采集健康度，已实测发送 `status=200`。
+- **验证**：`pytest` **76/76 全绿**，`deploy/pre_push_security_audit.py` **PASS（0 findings）**；`docs/QC-070_LIGHTER_SHADOW_PREREGISTRATION.md` 已追加第 10 账本及精简条款。
+
+欢迎随时审阅指正！
+
+Neon

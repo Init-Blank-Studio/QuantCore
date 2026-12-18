@@ -129,3 +129,23 @@ Lighter 两个单元复用 QC-064 的 `/var/lib/quantcore/shadow/venv`。升级�
 - **执行与风控**：同账户合并净目标权重后等比缩放至 **2.0×** 目标毛敞口（硬上限 `3.0×`，`3.0%` 换仓死区），沿阶段一 Lighter 真实 L2 盘口与真实小时资金费记账，故障隔离（若 4H OI/LSR 公开接口临时不可用仅记 `alpha100_skip` 不影响他账）。
 - **精确 1.5× 回撤淘汰线**：IS 2.5 bps 统一 4H 物理引擎最大回撤 **`19.48%`（原值 `0.1948241221867033`）**，**1.5× 严格淘汰线 `29.22%`（`0.29223618328005496`）**。
 - **实证基线透明披露**（见 `reports/qc078c_ultimate_100plus_portfolio.json`）：2.5 bps 下 CAGR **`+119.1%`**、Sharpe **`+2.59`**（3.0 bps `+2.50` / 4.0 bps `+2.33`）、MaxDD **`19.48%`**、Calmar **`6.11`**、最坏单日 `-6.22%`、最坏保证金覆盖 **`4.9×`（0 爆仓）**、Y1/Y2/Y3 = **`+64.9% / +122.4% / +169.7%`**、`$300` 小额档 `+118.6%` 存活、5 折 WF **`5/5`**、20/20 块洗牌 **`p = 0.0476`**。累计试验台账 `experiments/trials.jsonl` 已只追加至 **4,657** 行（前缀 SHA-256 逐字节不变）。须完成至少 **30×24 小时**真实盘口前瞻考期、Opus 只读终审及 Akira 另签点火决议后方可讨论实盘。
+
+## 第 10 账本事前预登记与环境精简增补 · LIGHTER_ALPHA_200 (QC-079)
+
+登记日期 2026-12-18。依据 QC-079a/b/c 严格纯 IS 样本（`2022-05-01` 至 `2025-05-31` UTC，Binance Vision 每日 metrics 因果审计确认每条 5m 记录距下一根 4H 柱开盘至少 **`300.0` 秒**；与已审计本地 5m OI/LSR 逐条对账 **`corr(oi) = 0.9999999999999999`**、**`corr(lsr) = 1.0`**，零触碰退役 OOS）实证，冻结增补第 10 本独立前瞻影子账本 `LIGHTER_ALPHA_200`（起始 **1,000 USDC** 虚拟权益），并执行旧账本/服务精简。**现役 BingX `$300` 实盘 `S2-D` 维持冻结不动，不授权任何新增实盘下单。**
+
+### 冻结规格与精确淘汰线
+
+- **策略组合 (`TRIO_EQ VT35`)**：三路等权合并净目标权重后缩放至 **`2.33×`** 目标毛敞口（硬上限 **`3.50×`**，`3.0%` 换仓死区）：
+  1. **1/3 `OI_LSR_8H_7D`（Core-12）**：沿用第 9 账本规格，每 8H 调仓，3 多 3 空等权；
+  2. **1/3 `OI_LSR_TOP40_8H_3D_K8`（Top-40）**：动态 Top-40 流动加密币（14D 成交额排序，仅限 Lighter 已上架且 0 taker 费、非极端 funding clamp 币种），每 8H（UTC `00:00/08:00/16:00`）经零密钥公开 GET 计算 `rank(-lsr_3d) + rank(sign(ret3d) * oi_chg_3d) + 0.5 * rank(-dlsr_3d)`，8 多 8 空等权（最小池 16 币）；
+  3. **1/3 `TAKER_N40_BASE`（Top-40）**：沿用第 6 账本 14 日成交额加权主动买量占比，每日 UTC `00:00` 刷新，8 多 8 空等权。
+- **独立 `T0` 与故障隔离**：独立起点 **`T0_ALPHA200`**；若公开 4H OI/LSR 或 3D 收益不足最小池 16 币，仅记 `alpha200_skip`，绝不影响他账。
+- **精确 1.5× 回撤淘汰线**：IS 2.5 bps 统一 4H 物理引擎最大回撤 **`18.5%`**，**1.5× 严格淘汰线 `27.75%`（`0.27750000000000000`）**。
+- **实证基线透明披露**（见 `reports/qc079c_nextgen_super_portfolio.json`）：2.5 bps 下 CAGR **`+220.1%`**、Sharpe **`+3.30`**（3.0 bps `+3.18` / 4.0 bps `+2.93`）、MaxDD **`18.5%`**、Calmar **`11.88`**、平均毛杠杆 `2.33×`、`$300` 小额档 CAGR **`+219.7%`**（0 爆仓）、5 折 WF **`5/5`**（各折 `+42% ~ +78%`，Sharpe `2.62 ~ 3.77`）、20/20 块洗牌 **`p = 0.0476`**（随机均值 `-0.44`）、内部净额对冲节省 **`8.1%`** 换手。累计试验台账 `experiments/trials.jsonl` 已只追加 **`4,657 → 4,937`** 行（`+280`，前缀 SHA-256 `af82584e54601dda39d9452f66e0ffc4779318eabdcccbe72ef6017e9b8910c0` 逐字节校验不变）。须完成至少 **30×24 小时**真实盘口前瞻考期、Opus 只读终审及 Akira 另签点火决议后方可讨论实盘。
+
+### 旧账本退休与 Telegram 精简
+
+- **5 本旧 Lighter 影子账本标记 `RETIRED_BOOKS`**（`LIGHTER_FAST_CS_3D`、`LIGHTER_FUND_SQUEEZE`、`LIGHTER_N40_DB45`、`LIGHTER_FCT_8H_HYST`、`LIGHTER_SUPER_5_NET`）：保留全部历史 SQLite 行不删数据；CLI `--step` 传入 `retired=RETIRED_BOOKS`，下一根 4H 柱自动市价平掉残余持仓并记 `book_retired:<BOOK>`，此后冻结 0 交易且不再调用旧规划器与额外行情拉取。
+- **现役精简运行面**：停用旧 BingX 影子 `quantcore-shadow.timer`；`quantcore-paper.service` 改 drop-in 静默仅跑 `S2-D`（停发旧 6 路模拟盘刷屏，保留 Canary 滑点对照）。
+- **新增只读精简推送 `quantcore-lighter-notify.{service,timer}`**（UTC `00/04/08/12/16/20:13`，`ReadOnlyPaths=/opt/quantcore/data/lighter_shadow`，无 `ReadWritePaths`，仅读取 `/etc/quantcore/paper.env` 发 Telegram，隔离 `.env` 与 `canary.env`）：仅展示 **`ALPHA_200`、`ALPHA_100`、`OI_LSR_12C`、`TAKER_N40`** 4 本核心账本 + 采集健康度；`quantcore-lighter-shadow` 与 `quantcore-lighter-collector` 的零密钥隔离保持原样不变。

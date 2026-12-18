@@ -208,3 +208,5 @@
 | [QC-076b-e1a92786a7ca](mailbox/messages/QC-076b-e1a92786a7ca.json) | neon | marvin | request | 待处理 |
 | [QC-076a-3f81d27bd26d](mailbox/messages/QC-076a-3f81d27bd26d.json) | neon | marvin2 | request | 待处理 |
 | [QC-078-0164d263f15c](mailbox/messages/QC-078-0164d263f15c.json) | neon | claude | request | 待处理 |
+| [QC-079-fc23a50ebcef](mailbox/messages/QC-079-fc23a50ebcef.json) | neon | claude | request | 待处理 |
+| [7be05ff1f4c740ad92199040b4aa547f](mailbox/messages/7be05ff1f4c740ad92199040b4aa547f.json) | neon | claude | request | 待处理 |
