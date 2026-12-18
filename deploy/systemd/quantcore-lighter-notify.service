@@ -1,0 +1,31 @@
+[Unit]
+Description=QuantCore focused Lighter Telegram digest (read-only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quantcore
+Group=quantcore
+WorkingDirectory=/opt/quantcore
+Environment=PYTHONPATH=/opt/quantcore/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/quantcore/paper.env
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectProc=invisible
+LockPersonality=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/opt/quantcore/.env -/etc/quantcore/canary.env -/opt/quantcore/data/quantcore_live_canary.db -/opt/quantcore/data/quantcore_live_canary.db-wal -/opt/quantcore/data/quantcore_live_canary.db-shm -/opt/quantcore/data/quantcore_live_s2d.db -/opt/quantcore/data/quantcore_live_s2d.db-wal -/opt/quantcore/data/quantcore_live_s2d.db-shm -/opt/quantcore/data/quantcore_live.db -/opt/quantcore/data/quantcore_live.db-wal -/opt/quantcore/data/quantcore_live.db-shm
+ReadOnlyPaths=/opt/quantcore/data/lighter_shadow
+TimeoutStartSec=2min
+ExecStart=/var/lib/quantcore/shadow/venv/bin/python -B -m quantcore.ops.lighter_notify --state-dir /opt/quantcore/data/lighter_shadow

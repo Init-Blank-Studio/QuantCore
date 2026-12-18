@@ -65,7 +65,10 @@ TAKER = "LIGHTER_TAKER_N40"
 OILSR = "LIGHTER_OI_LSR_12C"
 SUPER5 = "LIGHTER_SUPER_5_NET"
 ALPHA100 = "LIGHTER_ALPHA_100"
-GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045, OILSR: .045, SUPER5: .025, ALPHA100: .03}
+ALPHA200 = "LIGHTER_ALPHA_200"
+RETIRED_BOOKS = frozenset({SQUEEZE, N40, FCT, FAST, SUPER5})
+ACTIVE_BOOKS = (ALPHA200, ALPHA100, OILSR, TAKER, S2D)
+GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045, OILSR: .045, SUPER5: .025, ALPHA100: .03, ALPHA200: .03}
 DD_KILL = {
     S2D: Decimal("0.23173916401697692"),
     FAST: Decimal("0.42873784083981786"),
@@ -76,6 +79,7 @@ DD_KILL = {
     OILSR: Decimal("0.37768147241795663"),
     SUPER5: Decimal("0.40000000000000000"),
     ALPHA100: Decimal("0.29223618328005496"),
+    ALPHA200: Decimal("0.27750000000000000"),
 }
 ADDON_T0 = {
     FCT: ("fct_t0", "T0_FCT"),
@@ -83,6 +87,7 @@ ADDON_T0 = {
     OILSR: ("oilsr_t0", "T0_OILSR"),
     SUPER5: ("super5_t0", "T0_SUPER5"),
     ALPHA100: ("alpha100_t0", "T0_ALPHA100"),
+    ALPHA200: ("alpha200_t0", "T0_ALPHA200"),
 }
 SUPER5_SLEEVES = (S2D, N40, FCT, TAKER, OILSR)
 SUPER5_TARGET_GROSS = 2.0
@@ -90,6 +95,11 @@ SUPER5_MAX_GROSS = 3.0
 ALPHA100_TARGET_GROSS = 2.0
 ALPHA100_MAX_GROSS = 3.0
 ALPHA100_OI_BARS = 42
+ALPHA200_TARGET_GROSS = 2.33
+ALPHA200_MAX_GROSS = 3.50
+ALPHA200_OI_BARS = 18
+ALPHA200_TOP_K = 8
+ALPHA200_MIN_POOL = 16
 TAKER_WINDOW_DAYS = 14
 TAKER_VOL_DAYS = 30
 TAKER_LEGS_PER_SIDE = 8
@@ -381,6 +391,33 @@ class Lighter:
                 for row in oi_rows if int(row["timestamp"]) < end
             )
             return (lsr, oi) if len(lsr) >= 36 and len(oi) >= 43 else None
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
+            return None
+
+    def binance_4h_ret3d(self, symbol, end):
+        """Read-only public Binance USD-M 4H close-to-close 3D (18-bar) return strictly < end."""
+        binance_sym = symbol.removesuffix("-USDT") + "USDT"
+        if self.interval > 0:
+            time.sleep(TAKER_INTERVAL)
+        try:
+            resp = self.http.get(
+                BINANCE_FAPI_KLINES,
+                params={"symbol": binance_sym, "interval": "4h", "endTime": end - 1, "limit": 24},
+            )
+            if resp.status_code == 400:
+                return None
+            resp.raise_for_status()
+            rows = resp.json()
+            if not isinstance(rows, list):
+                return None
+            closes = sorted(
+                (int(row[0]), number(row[4], positive=True))
+                for row in rows if int(row[0]) < end
+            )
+            if len(closes) < ALPHA200_OI_BARS + 1:
+                return None
+            c_now, c_prev = closes[-1][1], closes[-(ALPHA200_OI_BARS + 1)][1]
+            return c_now / c_prev - 1.0 if c_prev > EPS else None
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
             return None
 
@@ -1046,6 +1083,128 @@ def alpha100_plan(db, source, core, targets, positions, end):
     return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
 
 
+def oi_lsr_top40_3d_targets(metrics_by_symbol, ret3d_by_symbol, top_k=ALPHA200_TOP_K):
+    """Frozen QC-079b OI_LSR_TOP40_8H_3D_K8: rank(-lsr_3d) + rank(sign(ret3d)*oi_chg_3d) + 0.5*rank(-dlsr_3d)."""
+    neg_lsr, oi_trend, neg_dlsr = {}, {}, {}
+    for sym, pair in metrics_by_symbol.items():
+        ret3 = ret3d_by_symbol.get(sym)
+        if ret3 is None or not math.isfinite(ret3):
+            continue
+        lsr_rows, oi_rows = pair
+        if len(lsr_rows) < ALPHA200_OI_BARS + 1 or len(oi_rows) < ALPHA200_OI_BARS + 1:
+            continue
+        lsr_win = lsr_rows[-ALPHA200_OI_BARS:]
+        lsr_mean = math.fsum(v for _, v in lsr_win) / len(lsr_win)
+        dlsr = lsr_rows[-1][1] - lsr_rows[-(ALPHA200_OI_BARS + 1)][1]
+        oi_now, oi_prev = oi_rows[-1][1], oi_rows[-(ALPHA200_OI_BARS + 1)][1]
+        if oi_prev <= EPS:
+            continue
+        oi_chg = oi_now / oi_prev - 1.0
+        sign_r = 1.0 if ret3 > 0 else (-1.0 if ret3 < 0 else 0.0)
+        neg_lsr[sym] = -lsr_mean
+        oi_trend[sym] = sign_r * oi_chg
+        neg_dlsr[sym] = -dlsr
+    if len(neg_lsr) < ALPHA200_MIN_POOL:
+        return None
+    score = (
+        pd.Series(neg_lsr).rank(pct=True)
+        + pd.Series(oi_trend).rank(pct=True)
+        + 0.5 * pd.Series(neg_dlsr).rank(pct=True)
+    ).dropna()
+    if len(score) < ALPHA200_MIN_POOL:
+        return None
+    ordered = sorted(score.index, key=lambda s: (float(score[s]), s))
+    k = min(top_k, len(ordered) // 2)
+    per_leg = 0.5 / k
+    weights = {sym: -per_leg for sym in ordered[:k]}
+    weights.update({sym: per_leg for sym in ordered[-k:]})
+    return weights
+
+
+def alpha200_plan(db, source, catalog, core, targets, positions, end):
+    """Frozen QC-079c Book #10 (TRIO_EQ_VT35): 1/3 OI_LSR_8H_7D + 1/3 OI_LSR_TOP40_8H_3D_K8 + 1/3 TAKER_N40."""
+    oi_fetcher = getattr(source, "binance_oi_lsr_4h", None)
+    ret_fetcher = getattr(source, "binance_4h_ret3d", None)
+    taker_fetcher = getattr(source, "binance_taker_daily", None)
+    if oi_fetcher is None:
+        db.execute("INSERT INTO events VALUES (?, 'alpha200_skip', ?)", (
+            end, "Binance public 4H OI/LSR fetcher unavailable",
+        ))
+        return None
+
+    eligible = sorted(
+        s for s, i in catalog.items()
+        if i.listed <= end - 361 * BAR
+        and i.taker == COMMISSION
+        and s.removesuffix("-USDT") not in EXTREME_FUNDING_CLAMP_EXCLUDE
+    )
+    # Select causal Top-40 by 14D quote volume if daily taker endpoint is available, else use eligible pool.
+    if taker_fetcher is not None and len(eligible) > TAKER_TOP_UNIVERSE:
+        vols = []
+        for sym in eligible:
+            rows = taker_fetcher(sym, end)
+            if rows and len(rows) >= TAKER_WINDOW_DAYS:
+                qv14 = math.fsum(qv for _, qv, _ in rows[-TAKER_WINDOW_DAYS:])
+                if qv14 > 0:
+                    vols.append((qv14, sym))
+        if len(vols) >= ALPHA200_MIN_POOL:
+            vols.sort(key=lambda x: (-x[0], x[1]))
+            pool = [sym for _, sym in vols[:TAKER_TOP_UNIVERSE]]
+        else:
+            pool = eligible[:TAKER_TOP_UNIVERSE]
+    else:
+        pool = eligible[:TAKER_TOP_UNIVERSE]
+
+    # Ensure Core-12 symbols are included in fetch if eligible so both OI sleeves reuse the same calls.
+    fetch_syms = sorted(set(pool) | (set(CORE) & set(eligible)))
+    metrics = {}
+    ret3d = {}
+    for sym in fetch_syms:
+        res = oi_fetcher(sym, end)
+        if res is None:
+            continue
+        metrics[sym] = res
+        if sym in core and len(core[sym]) >= ALPHA200_OI_BARS + 1:
+            c_prev = core[sym][-(ALPHA200_OI_BARS + 1)].close
+            if c_prev > EPS:
+                ret3d[sym] = core[sym][-1].close / c_prev - 1.0
+        elif ret_fetcher is not None:
+            r3 = ret_fetcher(sym, end)
+            if r3 is not None:
+                ret3d[sym] = r3
+
+    oi_c12_leg = oi_lsr_4h_targets(core, {s: metrics[s] for s in CORE if s in metrics})
+    oi_t40_leg = oi_lsr_top40_3d_targets(
+        {s: metrics[s] for s in pool if s in metrics}, ret3d, top_k=ALPHA200_TOP_K,
+    )
+    if oi_c12_leg is None or oi_t40_leg is None:
+        db.execute("INSERT INTO events VALUES (?, 'alpha200_skip', ?)", (
+            end, f"OI sleeves below min pool (c12={'ok' if oi_c12_leg else 'miss'}, t40={'ok' if oi_t40_leg else 'miss'}, m={len(metrics)})",
+        ))
+        return None
+
+    taker_leg = targets.get(TAKER)
+    if taker_leg is None and positions.get(TAKER):
+        row = db.execute("SELECT equity FROM equity WHERE book=? ORDER BY ends DESC LIMIT 1", (TAKER,)).fetchone()
+        eq = float(row["equity"]) if row is not None and row["equity"] > EPS else START_EQUITY
+        taker_leg = {
+            sym: pos.qty * (core[sym][-1].close if sym in core and core[sym] else pos.entry) / eq
+            for sym, pos in positions[TAKER].items()
+            if sym in catalog and catalog[sym].taker == COMMISSION
+        }
+    sleeves = [oi_c12_leg, oi_t40_leg] + ([taker_leg] if taker_leg else [])
+    net = defaultdict(float)
+    w_s = 1.0 / len(sleeves)
+    for sl in sleeves:
+        for sym, wt in sl.items():
+            net[sym] += w_s * wt
+    gross = math.fsum(abs(v) for v in net.values())
+    if gross <= EPS:
+        return {}
+    scale = min(ALPHA200_TARGET_GROSS / gross, ALPHA200_MAX_GROSS / gross)
+    return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
+
+
 def dd_killed(book, peak, equity):
     peak, equity = Decimal(str(peak)), Decimal(str(equity))
     return peak - equity > peak * DD_KILL[book]
@@ -1165,7 +1324,8 @@ def account(db, name, end, positions, targets, catalog, quotes, rates, last, *, 
     ))
 
 
-def advance(db, cache, source, end, last):
+def advance(db, cache, source, end, last, *, retired=()):
+    retired_set = frozenset(retired)
     catalog = source.catalog()
     positions = {book: {} for book in GATES}
     for row in db.execute("SELECT * FROM positions"):
@@ -1184,16 +1344,17 @@ def advance(db, cache, source, end, last):
     # Reuse the frozen numerical strategy routines only. No BingX client is used.
     targets = dict.fromkeys(GATES)
     stopped = {row[0] for row in db.execute("SELECT book FROM book_halts")}
+    active_stopped = stopped | retired_set
     if end % DAY == 0:
-        if S2D not in stopped:
+        if S2D not in active_stopped:
             targets[S2D], _ = core_targets(core, end)
-        if FAST not in stopped:
+        if FAST not in active_stopped:
             targets[FAST] = fast_targets(core)
-        if TAKER not in stopped:
+        if TAKER not in active_stopped:
             targets[TAKER] = taker_plan(db, source, catalog, end)
-        if OILSR not in stopped:
+        if OILSR not in active_stopped:
             targets[OILSR] = oi_lsr_plan(db, source, core, end)
-    if n40_due(end) and N40 not in stopped:
+    if n40_due(end) and N40 not in active_stopped:
         eligible = {s for s, i in catalog.items() if i.listed <= end - 361 * BAR
                     and s.removesuffix("-USDT") not in EXTREME_FUNDING_CLAMP_EXCLUDE}
         candles = dict(core)
@@ -1210,8 +1371,8 @@ def advance(db, cache, source, end, last):
             raise MarketUnavailable(str(exc).replace("BingX", "Lighter")) from exc
 
     rates = {}
-    squeeze_core = set(CORE) if SQUEEZE not in stopped else set()
-    fct_core = set(CORE) if FCT not in stopped and end % (2 * BAR) == 0 else set()
+    squeeze_core = set(CORE) if SQUEEZE not in active_stopped else set()
+    fct_core = set(CORE) if FCT not in active_stopped and end % (2 * BAR) == 0 else set()
     for symbol in sorted(squeeze_core | fct_core | held):
         hours = (FCT_OBSERVATIONS - 1 if symbol in fct_core else
                  FUND_HOURS if symbol in squeeze_core else 0)
@@ -1223,15 +1384,25 @@ def advance(db, cache, source, end, last):
                 stamp not in rates[symbol] for stamp in range(last + HOUR, end + HOUR, HOUR)):
             raise MarketUnavailable(f"Missing realized hourly funding for held market {symbol}")
     entry_atrs = {}
-    if SQUEEZE not in stopped:
+    if SQUEEZE not in active_stopped:
         targets[SQUEEZE], entry_atrs = squeeze_plan(db, core, rates, end, positions[SQUEEZE])
     memberships = None
     if fct_core:
         targets[FCT], memberships = fct_plan(db, core, rates, end)
-    if end % DAY == 0 and SUPER5 not in stopped:
+    if end % DAY == 0 and SUPER5 not in active_stopped:
         targets[SUPER5] = super5_net_targets(targets, positions, core, db)
-    if end % (2 * BAR) == 0 and ALPHA100 not in stopped:
+    if end % (2 * BAR) == 0 and ALPHA100 not in active_stopped:
         targets[ALPHA100] = alpha100_plan(db, source, core, targets, positions, end)
+    if end % (2 * BAR) == 0 and ALPHA200 not in active_stopped:
+        targets[ALPHA200] = alpha200_plan(db, source, catalog, core, targets, positions, end)
+
+    retired_flattens = []
+    for book in sorted(retired_set & GATES.keys()):
+        if positions[book]:
+            targets[book] = {}
+            retired_flattens.append(book)
+        else:
+            targets[book] = None
 
     symbols = held.union(*(weights.keys() for weights in targets.values() if weights is not None))
     require_symbols(catalog, symbols)
@@ -1247,6 +1418,8 @@ def advance(db, cache, source, end, last):
     if memberships is not None:
         db.execute("INSERT OR REPLACE INTO fct_hyst_state VALUES (1, ?, ?)",
                    (end, json.dumps(memberships, allow_nan=False)))
+    for book in retired_flattens:
+        db.execute("INSERT INTO events VALUES (?, ?, ?)", (end, f"book_retired:{book}", "flattened & frozen"))
     for book in GATES:
         account(db, book, end, positions[book], targets[book], catalog, quotes, rates, last,
                 entry_atrs=entry_atrs if book == SQUEEZE else None)
@@ -1260,7 +1433,7 @@ def advance(db, cache, source, end, last):
         ))
 
 
-def step(db, cache, source, end):
+def step(db, cache, source, end, *, retired=()):
     with transaction(db):
         last = db.execute("SELECT MAX(ends) FROM bars").fetchone()[0]
         if last is not None and end <= last:
@@ -1268,7 +1441,7 @@ def step(db, cache, source, end):
         db.execute("SAVEPOINT step")
         try:
             with transaction(cache):
-                advance(db, cache, source, end, last)
+                advance(db, cache, source, end, last, retired=retired)
         except INVALID_INPUT as exc:
             db.execute("ROLLBACK TO step")
             db.execute("RELEASE step")
@@ -1425,6 +1598,8 @@ def report(desk, market, bingx_path=None):
                           f" 峰值 ${halt['peak']:.2f} / 净值 ${halt['equity']:.2f}") if halt else ""
                 if book in ADDON_T0 and rows:
                     status += f" | {ADDON_T0[book][1]} {utc(rows[0]['ends'])}"
+                if book in RETIRED_BOOKS:
+                    status += " | RETIRED"
                 lines.append(
                     f"{book} | {len(rows)} 柱 | 净值 ${net:.2f} | 收益 {net/START_EQUITY-1:+.2%}"
                     f" | 最大回撤 {drawdown:.2%} | {legs} 腿 | 平均敞口 {gross:.2%}"
@@ -1495,7 +1670,7 @@ def main(argv=None):
             else:
                 with (closing(database(desk, DESK_ID, DESK_SCHEMA)) as db,
                       closing(database(cache, CACHE_ID, CACHE_SCHEMA)) as warmup):
-                    print(step(db, warmup, source, now // BAR * BAR))
+                    print(step(db, warmup, source, now // BAR * BAR, retired=RETIRED_BOOKS))
         return 0
     except (MarketUnavailable, OSError, sqlite3.Error, ValueError) as exc:
         parser.exit(1, f"Lighter shadow: {exc}\n")

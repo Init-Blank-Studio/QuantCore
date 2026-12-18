@@ -324,7 +324,7 @@ def test_cli_report_read_only(public, tmp_path, monkeypatch, capsys):
     assert all(p.read_bytes() == data for p, data in before.items())
     output = capsys.readouterr().out
     assert all(book in output for book in ls.GATES)
-    assert all(s in output for s in ("API 成功率 100.00%", "最大回撤", "$10k", "warmup"))
+    assert all(s in output for s in ("API 成功率 100.00%", "最大回撤", "$10k", "RETIRED"))
     with closing(ls.database(tmp_path / "lighter_desk.sqlite", ls.DESK_ID, "", read_only=True)) as db:
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
             db.execute("DELETE FROM equity")
@@ -627,6 +627,7 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
             old.setattr(ls, "oi_lsr_plan", lambda *args: None)
             old.setattr(ls, "super5_net_targets", lambda *args: None)
             old.setattr(ls, "alpha100_plan", lambda *args: None)
+            old.setattr(ls, "alpha200_plan", lambda *args: None)
             for end in (END, END + ls.BAR):
                 public.end = end
                 assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
@@ -837,3 +838,92 @@ def test_alpha100_duo_rocket_executes_at_8h_and_skips_cleanly(public, state):
         assert "T0_ALPHA100" in rep
     # Verify exact 1.5x IS MaxDD kill line
     assert ls.DD_KILL[ls.ALPHA100] == ls.Decimal("0.29223618328005496")
+
+
+def test_alpha200_trio_eq_executes_at_8h_and_skips_cleanly(public, state):
+    desk, _, cache = state
+    # Directly verify pure target builder math (16+ symbols, 8L/8S, exact 1.0x gross)
+    metrics_ok = {}
+    ret3_ok = {}
+    for idx in range(18):
+        sym = f"COIN{idx:02d}-USDT"
+        ratio = 0.70 + 0.10 * idx
+        lsr_rows = [(END - (22 - d) * ls.BAR, ratio + 0.01 * d * (idx - 8)) for d in range(22)]
+        oi_rows = [(END - (22 - d) * ls.BAR, 1e8 * (1 + 0.02 * (idx - 8) * d / 22)) for d in range(22)]
+        metrics_ok[sym] = (lsr_rows, oi_rows)
+        ret3_ok[sym] = 0.05 if idx >= 9 else -0.05
+    w_top40 = ls.oi_lsr_top40_3d_targets(metrics_ok, ret3_ok, top_k=8)
+    assert w_top40 is not None and len(w_top40) == 16
+    assert abs(sum(abs(v) for v in w_top40.values()) - 1.0) < 1e-9
+    assert abs(sum(w_top40.values())) < 1e-9
+
+    # Skip cleanly when below minimum pool (16)
+    assert ls.oi_lsr_top40_3d_targets(dict(list(metrics_ok.items())[:10]), ret3_ok) is None
+
+    # End-to-end step(): skips cleanly when mock catalog has <16 eligible coins for Top-40 OI,
+    # leaving all other books unaffected.
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        ev = desk.execute("SELECT * FROM events WHERE kind='alpha200_skip' ORDER BY ends DESC LIMIT 1").fetchone()
+        assert ev is not None
+    assert ls.DD_KILL[ls.ALPHA200] == ls.Decimal("0.27750000000000000")
+    assert ls.ALPHA200_TARGET_GROSS == 2.33
+    assert ls.ALPHA200_MAX_GROSS == 3.50
+
+
+def test_retired_books_flatten_and_freeze_without_extra_fetches(public, state, monkeypatch):
+    desk, _, cache = state
+    with closing(source(public).http) as http:
+        api = ls.Lighter(http, public.clock)
+        # Bar 1: normal run (unretired) so FAST/N40/FCT open positions
+        assert ls.step(desk, cache, api, END) == "stepped"
+        open_before = desk.execute(
+            "SELECT COUNT(*) FROM positions WHERE book IN (?,?,?,?,?)",
+            tuple(sorted(ls.RETIRED_BOOKS)),
+        ).fetchone()[0]
+        assert open_before > 0
+
+        # Ensure retired strategy planners are NEVER called once retired
+        for fn in ("n40_targets", "squeeze_plan", "fct_plan", "super5_net_targets"):
+            def boom(*args, _fn=fn, **kwargs):
+                raise AssertionError(f"Retired planner {_fn} must not run")
+            monkeypatch.setattr(ls, fn, boom)
+
+        # Bar 2: retire stale books -> flattens open positions & logs book_retired
+        public.end = END + ls.BAR
+        assert ls.step(desk, cache, api, public.end, retired=ls.RETIRED_BOOKS) == "stepped"
+        open_after = desk.execute(
+            "SELECT COUNT(*) FROM positions WHERE book IN (?,?,?,?,?)",
+            tuple(sorted(ls.RETIRED_BOOKS)),
+        ).fetchone()[0]
+        assert open_after == 0
+        retired_events = desk.execute(
+            "SELECT COUNT(*) FROM events WHERE kind LIKE 'book_retired:%' AND ends=?", (public.end,)
+        ).fetchone()[0]
+        assert retired_events >= 1
+        trades_bar2 = desk.execute(
+            "SELECT COUNT(*) FROM trades WHERE ends=? AND book IN (?,?,?,?,?)",
+            (public.end, *sorted(ls.RETIRED_BOOKS)),
+        ).fetchone()[0]
+        assert trades_bar2 == open_before
+        eq_bar2 = {
+            r["book"]: r["equity"]
+            for r in desk.execute("SELECT book, equity FROM equity WHERE ends=?", (public.end,))
+        }
+
+        # Bar 3: retired books stay frozen (0 trades, identical equity)
+        public.end += ls.BAR
+        assert ls.step(desk, cache, api, public.end, retired=ls.RETIRED_BOOKS) == "stepped"
+        trades_bar3 = desk.execute(
+            "SELECT COUNT(*) FROM trades WHERE ends=? AND book IN (?,?,?,?,?)",
+            (public.end, *sorted(ls.RETIRED_BOOKS)),
+        ).fetchone()[0]
+        assert trades_bar3 == 0
+        eq_bar3 = {
+            r["book"]: r["equity"]
+            for r in desk.execute("SELECT book, equity FROM equity WHERE ends=?", (public.end,))
+        }
+        for book in ls.RETIRED_BOOKS:
+            assert eq_bar3[book] == pytest.approx(eq_bar2[book])
+        rep = ls.report(desk, None)
+        assert " | RETIRED" in rep
