@@ -149,3 +149,13 @@ Lighter 两个单元复用 QC-064 的 `/var/lib/quantcore/shadow/venv`。升级�
 - **5 本旧 Lighter 影子账本标记 `RETIRED_BOOKS`**（`LIGHTER_FAST_CS_3D`、`LIGHTER_FUND_SQUEEZE`、`LIGHTER_N40_DB45`、`LIGHTER_FCT_8H_HYST`、`LIGHTER_SUPER_5_NET`）：保留全部历史 SQLite 行不删数据；CLI `--step` 传入 `retired=RETIRED_BOOKS`，下一根 4H 柱自动市价平掉残余持仓并记 `book_retired:<BOOK>`，此后冻结 0 交易且不再调用旧规划器与额外行情拉取。
 - **现役精简运行面**：停用旧 BingX 影子 `quantcore-shadow.timer`；`quantcore-paper.service` 改 drop-in 静默仅跑 `S2-D`（停发旧 6 路模拟盘刷屏，保留 Canary 滑点对照）。
 - **新增只读精简推送 `quantcore-lighter-notify.{service,timer}`**（UTC `00/04/08/12/16/20:13`，`ReadOnlyPaths=/opt/quantcore/data/lighter_shadow`，无 `ReadWritePaths`，仅读取 `/etc/quantcore/paper.env` 发 Telegram，隔离 `.env` 与 `canary.env`）：仅展示 **`ALPHA_200`、`ALPHA_100`、`OI_LSR_12C`、`TAKER_N40`** 4 本核心账本 + 采集健康度；`quantcore-lighter-shadow` 与 `quantcore-lighter-collector` 的零密钥隔离保持原样不变。
+
+## QC-080 机构级加固增补 · LIGHTER_ALPHA_200
+
+登记日期 2026-12-18（在 `ALPHA_200` 首根 8H 柱开仓前上线）。依据 `QC-080a`（纯本地严格 IS 缓存，分层滑点 `T_FLAT25` / `T_TIER6=1.5/6 bps` / `T_TIER10=1.5/10 bps` / `T_TIER15=1.5/15 bps`）压测结果，对 `LIGHTER_ALPHA_200` 落地四项机构级改造，其余账本与 BingX `$300` 实盘 `S2-D` 不变：
+
+- **动态 `VT35` + 因果平滑回撤节流阀 (`dd_governor_mult`)**：取代静态 `2.33×`；预热期（`<30` 柱）保守 `1.80×` 起步；`>=30` 柱按过去 20D（120 根 4H 柱）去杠杆实现波动率动态缩放至年化 `35%`（夹紧 `[0.80×, 3.50×]`）；回撤 `<=8% → 1.0`、`8%..18% → 线性降至 0.45`、`>=18% → 0.45`（实测 `T_TIER6` 下 `$1k` `+183.4% / Sh +3.06 / DD 18.2%`，`$300` `+181.8% / 0 爆仓`）。
+- **Lighter L2 山寨盘口准入硬过滤**：非 Core-12 山寨腿要求 Lighter L1 价差 **`<= 12 bps`** 且 `$1k` 双侧 VWAP 冲击 **`<= 8 bps`**，不达标币种自动顺延递补并记录 `alpha200_liq_filter` 事件；预拉取盘口复用于 `advance()` 不重复请求。
+- **降换手混合信号 (`OI_LSR_TOP40_8H_LOWTO`)**：改为 `rank(-lsr_3d) + 0.5*rank(oi_trend_3d) + 0.25*rank(-dlsr_3d)`；相比原版年换手降 `-191×`（`574× → 383×`），在 `T_TIER10`（`+55.8% / Sh +2.01` vs `+51.9% / +1.86`）、`T_TIER15`（`+39.0% / +1.52` vs `+28.3% / +1.15`）及 `+4h` 延迟（`+2.08` vs `+1.28`）上全面胜出，20/20 洗牌 `p = 0.0476`。
+- **执行与推送定时前移**：`quantcore-lighter-shadow.timer` 从 `:11 UTC` 提前至 **`:02:00 UTC`**，`quantcore-lighter-notify.timer` 同步提前至 **`:05:00 UTC`**，紧贴 `00/08/16:00` 结算重定价窗口。
+- **试验台账与下一轮储备**：`experiments/trials.jsonl` 只追加 **`4,937 → 5,022`** 行（`+85`，前缀 SHA-256 `656ff0d6ad6a62cf9d2fa09b835d15c2abe5fd9444e3963f4cc0ff70a870f15f`）。`QC-080a` 预注册反向大户拥挤度研究确认 **`WHALE_FADE_TOP40_8H_7D`**（换手仅 `43.0×/y`，`T_TIER6` `+52.6% / Sh +2.09`，相关仅 `0.07–0.15`）与 **`DUAL_CROWD_TOP40_8H`**（换手 `102.3×/y`，`+66.5% / Sh +2.54 / DD 9.5%`）在 `2023–2025` 均达 `p = 0.0476` 且将 `QUAD_EQ` 在 `T_TIER10` 下从 `+122.8% / Sh +2.52` 推升至 **`+149.3% / Sh +2.82`**；本轮保持 `ALPHA_200` 规格纯净，留待独立审查决定是否增设第 11 账本或升级 `QUAD_EQ`。

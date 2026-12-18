@@ -74,7 +74,7 @@ def test_lighter_notify_systemd_units_are_hardened_and_read_only():
     service = (units / "quantcore-lighter-notify.service").read_text(encoding="utf-8")
     timer = (units / "quantcore-lighter-notify.timer").read_text(encoding="utf-8")
 
-    assert "OnCalendar=*-*-* 00,04,08,12,16,20:13:00 UTC" in timer
+    assert "OnCalendar=*-*-* 00,04,08,12,16,20:05:00 UTC" in timer
     assert "Persistent=false" in timer
     assert "Unit=quantcore-lighter-notify.service" in timer
     assert "EnvironmentFile=/etc/quantcore/paper.env" in service

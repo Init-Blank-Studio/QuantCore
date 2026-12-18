@@ -96,10 +96,16 @@ ALPHA100_TARGET_GROSS = 2.0
 ALPHA100_MAX_GROSS = 3.0
 ALPHA100_OI_BARS = 42
 ALPHA200_TARGET_GROSS = 2.33
+ALPHA200_WARMUP_GROSS = 1.80
+ALPHA200_VOL_TARGET = 0.35
+ALPHA200_MIN_GROSS = 0.80
 ALPHA200_MAX_GROSS = 3.50
 ALPHA200_OI_BARS = 18
 ALPHA200_TOP_K = 8
 ALPHA200_MIN_POOL = 16
+ALPHA200_MAX_ALT_SPREAD_BPS = 12.0
+ALPHA200_MAX_ALT_IMPACT_BPS = 8.0
+BARS_PER_YEAR = 365 * 6
 TAKER_WINDOW_DAYS = 14
 TAKER_VOL_DAYS = 30
 TAKER_LEGS_PER_SIDE = 8
@@ -1083,8 +1089,61 @@ def alpha100_plan(db, source, core, targets, positions, end):
     return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
 
 
-def oi_lsr_top40_3d_targets(metrics_by_symbol, ret3d_by_symbol, top_k=ALPHA200_TOP_K):
-    """Frozen QC-079b OI_LSR_TOP40_8H_3D_K8: rank(-lsr_3d) + rank(sign(ret3d)*oi_chg_3d) + 0.5*rank(-dlsr_3d)."""
+def dd_governor_mult(dd_now: float) -> float:
+    """Strictly causal smooth drawdown throttle: <=8% -> 1.0, 8..18% -> linear 1.0..0.45, >=18% -> 0.45."""
+    if dd_now <= 0.08:
+        return 1.0
+    if dd_now >= 0.18:
+        return 0.45
+    return 1.0 - (dd_now - 0.08) / 0.10 * 0.55
+
+
+def alpha200_dynamic_gross(db) -> float:
+    """Causal 20D realized vol-target (VT35) + smooth drawdown governor for LIGHTER_ALPHA_200."""
+    rows = db.execute("SELECT equity, gross FROM equity WHERE book=? ORDER BY ends", (ALPHA200,)).fetchall()
+    if not rows:
+        return ALPHA200_WARMUP_GROSS
+    equities = [float(r["equity"]) for r in rows]
+    grosses = [float(r["gross"]) for r in rows]
+    peak = max(START_EQUITY, max(equities))
+    last_eq = equities[-1]
+    dd_now = max(0.0, 1.0 - last_eq / peak) if peak > 0 else 0.0
+
+    base_gross = ALPHA200_WARMUP_GROSS
+    if len(rows) >= 30:
+        win_eq = equities[-121:]
+        win_g = grosses[-121:]
+        unlev = []
+        for i in range(1, len(win_eq)):
+            if win_eq[i - 1] <= EPS or win_g[i - 1] <= 0.05:
+                continue
+            r_bar = win_eq[i] / win_eq[i - 1] - 1.0
+            unlev.append(r_bar / max(win_g[i - 1], 0.50))
+        if len(unlev) >= 20:
+            rv = float(np.std(unlev, ddof=1) * math.sqrt(BARS_PER_YEAR))
+            if rv > 1e-6:
+                base_gross = max(ALPHA200_MIN_GROSS, min(ALPHA200_MAX_GROSS, ALPHA200_VOL_TARGET / rv))
+    return min(ALPHA200_MAX_GROSS, max(0.50, base_gross * dd_governor_mult(dd_now)))
+
+
+def book_is_liquid(book: OrderBook, *, max_spread_bps: float = ALPHA200_MAX_ALT_SPREAD_BPS,
+                   max_impact_bps: float = ALPHA200_MAX_ALT_IMPACT_BPS) -> bool:
+    """Institutional Lighter L2 depth gate for non-Core altcoins ($1k both sides)."""
+    if book.spread > max_spread_bps:
+        return False
+    buy_fill = book.vwap(1_000.0, by_notional=True)
+    sell_fill = book.vwap(-1_000.0, by_notional=True)
+    if buy_fill is None or sell_fill is None:
+        return False
+    buy_imp = book.impact(buy_fill, 1)
+    sell_imp = book.impact(sell_fill, -1)
+    if buy_imp is None or sell_imp is None:
+        return False
+    return buy_imp <= max_impact_bps and sell_imp <= max_impact_bps
+
+
+def oi_lsr_top40_3d_targets(metrics_by_symbol, ret3d_by_symbol, top_k=ALPHA200_TOP_K, liquid_check=None):
+    """QC-080a low-turnover OI_LSR_TOP40_8H_LOWTO: rank(-lsr_3d) + 0.5*rank(oi_trend_3d) + 0.25*rank(-dlsr_3d)."""
     neg_lsr, oi_trend, neg_dlsr = {}, {}, {}
     for sym, pair in metrics_by_symbol.items():
         ret3 = ret3d_by_symbol.get(sym)
@@ -1108,21 +1167,39 @@ def oi_lsr_top40_3d_targets(metrics_by_symbol, ret3d_by_symbol, top_k=ALPHA200_T
         return None
     score = (
         pd.Series(neg_lsr).rank(pct=True)
-        + pd.Series(oi_trend).rank(pct=True)
-        + 0.5 * pd.Series(neg_dlsr).rank(pct=True)
+        + 0.5 * pd.Series(oi_trend).rank(pct=True)
+        + 0.25 * pd.Series(neg_dlsr).rank(pct=True)
     ).dropna()
     if len(score) < ALPHA200_MIN_POOL:
         return None
     ordered = sorted(score.index, key=lambda s: (float(score[s]), s))
-    k = min(top_k, len(ordered) // 2)
+
+    def _pick(candidates):
+        picked = []
+        for sym in candidates:
+            if liquid_check is not None and sym not in CORE and not liquid_check(sym):
+                continue
+            picked.append(sym)
+            if len(picked) >= top_k:
+                break
+        return picked
+
+    shorts = _pick(ordered)
+    longs = _pick(reversed(ordered))
+    # Prevent any symbol overlap if candidate pool shrank aggressively after filtering.
+    long_set = set(longs)
+    shorts = [s for s in shorts if s not in long_set]
+    k = min(len(shorts), len(longs))
+    if k < 1:
+        return None
     per_leg = 0.5 / k
-    weights = {sym: -per_leg for sym in ordered[:k]}
-    weights.update({sym: per_leg for sym in ordered[-k:]})
+    weights = {sym: -per_leg for sym in shorts[:k]}
+    weights.update({sym: per_leg for sym in longs[:k]})
     return weights
 
 
-def alpha200_plan(db, source, catalog, core, targets, positions, end):
-    """Frozen QC-079c Book #10 (TRIO_EQ_VT35): 1/3 OI_LSR_8H_7D + 1/3 OI_LSR_TOP40_8H_3D_K8 + 1/3 TAKER_N40."""
+def alpha200_plan(db, source, catalog, core, targets, positions, end, *, prefetched_books=None):
+    """QC-080 hardened Book #10 (TRIO_LOWTO VT35+DDGOV + L2 liquidity gate)."""
     oi_fetcher = getattr(source, "binance_oi_lsr_4h", None)
     ret_fetcher = getattr(source, "binance_4h_ret3d", None)
     taker_fetcher = getattr(source, "binance_taker_daily", None)
@@ -1173,10 +1250,35 @@ def alpha200_plan(db, source, catalog, core, targets, positions, end):
             if r3 is not None:
                 ret3d[sym] = r3
 
+    filtered_alts = []
+
+    def _liquid_check(sym):
+        if sym not in catalog:
+            return False
+        try:
+            if prefetched_books is not None and sym in prefetched_books:
+                bk = prefetched_books[sym]
+            else:
+                bk = source.book(catalog[sym])
+                if prefetched_books is not None:
+                    prefetched_books[sym] = bk
+        except INVALID_INPUT:
+            filtered_alts.append(sym)
+            return False
+        ok = book_is_liquid(bk)
+        if not ok:
+            filtered_alts.append(sym)
+        return ok
+
     oi_c12_leg = oi_lsr_4h_targets(core, {s: metrics[s] for s in CORE if s in metrics})
     oi_t40_leg = oi_lsr_top40_3d_targets(
-        {s: metrics[s] for s in pool if s in metrics}, ret3d, top_k=ALPHA200_TOP_K,
+        {s: metrics[s] for s in pool if s in metrics}, ret3d,
+        top_k=ALPHA200_TOP_K, liquid_check=_liquid_check,
     )
+    if filtered_alts:
+        db.execute("INSERT OR REPLACE INTO events VALUES (?, 'alpha200_liq_filter', ?)", (
+            end, ",".join(sorted(set(filtered_alts))),
+        ))
     if oi_c12_leg is None or oi_t40_leg is None:
         db.execute("INSERT INTO events VALUES (?, 'alpha200_skip', ?)", (
             end, f"OI sleeves below min pool (c12={'ok' if oi_c12_leg else 'miss'}, t40={'ok' if oi_t40_leg else 'miss'}, m={len(metrics)})",
@@ -1201,7 +1303,8 @@ def alpha200_plan(db, source, catalog, core, targets, positions, end):
     gross = math.fsum(abs(v) for v in net.values())
     if gross <= EPS:
         return {}
-    scale = min(ALPHA200_TARGET_GROSS / gross, ALPHA200_MAX_GROSS / gross)
+    target_gross = alpha200_dynamic_gross(db)
+    scale = min(target_gross / gross, ALPHA200_MAX_GROSS / gross)
     return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
 
 
@@ -1393,8 +1496,11 @@ def advance(db, cache, source, end, last, *, retired=()):
         targets[SUPER5] = super5_net_targets(targets, positions, core, db)
     if end % (2 * BAR) == 0 and ALPHA100 not in active_stopped:
         targets[ALPHA100] = alpha100_plan(db, source, core, targets, positions, end)
+    prefetched_books = {}
     if end % (2 * BAR) == 0 and ALPHA200 not in active_stopped:
-        targets[ALPHA200] = alpha200_plan(db, source, catalog, core, targets, positions, end)
+        targets[ALPHA200] = alpha200_plan(
+            db, source, catalog, core, targets, positions, end, prefetched_books=prefetched_books,
+        )
 
     retired_flattens = []
     for book in sorted(retired_set & GATES.keys()):
@@ -1410,7 +1516,10 @@ def advance(db, cache, source, end, last, *, retired=()):
                                   *(weights.keys() for weights in targets.values() if weights is not None))
     if any(catalog[s].taker != COMMISSION for s in trading_symbols):
         raise MarketUnavailable("A required Lighter market no longer advertises zero taker fees")
-    quotes = {s: source.book(catalog[s]) for s in sorted(symbols)}
+    quotes = {
+        s: (prefetched_books[s] if s in prefetched_books else source.book(catalog[s]))
+        for s in sorted(symbols)
+    }
     check_quotes(quotes, source.clock)
     if source.clock() // BAR * BAR != end:
         raise MarketUnavailable("Latest closed 4H candle changed during the step")

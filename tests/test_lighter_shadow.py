@@ -334,7 +334,7 @@ def test_hardened_timer_units():
     units = Path(ls.__file__).resolve().parents[3] / "deploy/systemd"
     for name, flag, calendar in (
         ("collector", "collect-snapshot", "*-*-* *:04,19,34,49:00 UTC"),
-        ("shadow", "step", "*-*-* 00,04,08,12,16,20:11:00 UTC"),
+        ("shadow", "step", "*-*-* 00,04,08,12,16,20:02:00 UTC"),
     ):
         stem = units / f"quantcore-lighter-{name}"
         service = stem.with_suffix(".service").read_text()
@@ -627,7 +627,7 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
             old.setattr(ls, "oi_lsr_plan", lambda *args: None)
             old.setattr(ls, "super5_net_targets", lambda *args: None)
             old.setattr(ls, "alpha100_plan", lambda *args: None)
-            old.setattr(ls, "alpha200_plan", lambda *args: None)
+            old.setattr(ls, "alpha200_plan", lambda *args, **kwargs: None)
             for end in (END, END + ls.BAR):
                 public.end = end
                 assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
@@ -927,3 +927,63 @@ def test_retired_books_flatten_and_freeze_without_extra_fetches(public, state, m
             assert eq_bar3[book] == pytest.approx(eq_bar2[book])
         rep = ls.report(desk, None)
         assert " | RETIRED" in rep
+
+
+def test_alpha200_dd_governor_dynamic_gross_and_l2_filter(state):
+    desk, _, _ = state
+    # 1. dd_governor_mult boundaries
+    assert ls.dd_governor_mult(0.0) == pytest.approx(1.0)
+    assert ls.dd_governor_mult(0.08) == pytest.approx(1.0)
+    assert ls.dd_governor_mult(0.13) == pytest.approx(0.725)
+    assert ls.dd_governor_mult(0.18) == pytest.approx(0.45)
+    assert ls.dd_governor_mult(0.25) == pytest.approx(0.45)
+
+    # 2. Warmup gross (no bars yet) -> conservative 1.80x
+    assert ls.alpha200_dynamic_gross(desk) == pytest.approx(ls.ALPHA200_WARMUP_GROSS)
+
+    # 3. 35 bars with steady volatility -> VT35 scales dynamically, then DD throttles it
+    t0 = END - 35 * ls.BAR
+    eq = 1000.0
+    for i in range(35):
+        r = 0.008 if i % 2 == 0 else -0.006
+        eq *= (1.0 + r)
+        desk.execute("INSERT INTO bars VALUES (?)", (t0 + i * ls.BAR,))
+        desk.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)", (ls.ALPHA200, t0 + i * ls.BAR, eq, eq, 2.0, 12, 0.0, 0))
+    g_normal = ls.alpha200_dynamic_gross(desk)
+    assert ls.ALPHA200_MIN_GROSS <= g_normal <= ls.ALPHA200_MAX_GROSS
+    # Induce 15% drawdown -> must throttle sharply below g_normal
+    eq_dd = eq * 0.85
+    desk.execute("INSERT INTO bars VALUES (?)", (t0 + 35 * ls.BAR,))
+    desk.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)", (ls.ALPHA200, t0 + 35 * ls.BAR, eq_dd, eq_dd, 2.0, 12, 0.0, 0))
+    g_dd = ls.alpha200_dynamic_gross(desk)
+    assert g_dd < g_normal * 0.75
+
+    # 4. Lighter L2 liquidity filter skips wide-spread / thin-depth altcoins and backfills next ranked coin
+    metrics_ok = {}
+    ret3_ok = {}
+    for idx in range(20):
+        sym = f"ALT{idx:02d}-USDT"
+        lsr_rows = [(END - (22 - d) * ls.BAR, 0.70 + 0.10 * idx) for d in range(22)]
+        oi_rows = [(END - (22 - d) * ls.BAR, 1e8 * (1 + 0.02 * (idx - 9) * d / 22)) for d in range(22)]
+        metrics_ok[sym] = (lsr_rows, oi_rows)
+        ret3_ok[sym] = 0.05 if idx >= 10 else -0.05
+    base_picked = ls.oi_lsr_top40_3d_targets(metrics_ok, ret3_ok, top_k=8)
+    assert base_picked is not None and len(base_picked) == 16
+    worst_short = next(s for s, w in base_picked.items() if w < 0)
+    best_long = next(s for s, w in base_picked.items() if w > 0)
+    illiquid = {worst_short, best_long}
+    picked = ls.oi_lsr_top40_3d_targets(
+        metrics_ok, ret3_ok, top_k=8, liquid_check=lambda s: s not in illiquid,
+    )
+    assert picked is not None and len(picked) == 16
+    assert worst_short not in picked and best_long not in picked
+    assert abs(sum(abs(v) for v in picked.values()) - 1.0) < 1e-9
+    assert abs(sum(picked.values())) < 1e-9
+
+    # book_is_liquid rejects wide spread (>12 bps) and accepts tight deep book
+    deep_ok = ls.OrderBook(((99.98, 50.0),), ((100.02, 50.0),), END)
+    wide_bad = ls.OrderBook(((99.90, 50.0),), ((100.10, 50.0),), END)
+    thin_bad = ls.OrderBook(((99.99, 1.0),), ((100.01, 1.0),), END)
+    assert ls.book_is_liquid(deep_ok) is True
+    assert ls.book_is_liquid(wide_bad) is False
+    assert ls.book_is_liquid(thin_bad) is False
