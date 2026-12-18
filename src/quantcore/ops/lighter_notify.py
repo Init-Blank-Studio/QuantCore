@@ -154,6 +154,25 @@ def format_lighter_telegram(
     return "\n".join(lines)
 
 
+def _open_ro(path: Path, ident: int) -> sqlite3.Connection:
+    """Open SQLite strictly read-only, supporting ReadOnlyPaths mounts without -shm files."""
+    resolved = local_path(path).resolve()
+    try:
+        return database(path, ident, "", read_only=True)
+    except sqlite3.OperationalError:
+        wal = Path(f"{resolved}-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise
+        conn = sqlite3.connect(f"{resolved.as_uri()}?mode=ro&immutable=1", uri=True, timeout=2)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        actual = conn.execute("PRAGMA application_id").fetchone()[0]
+        if actual != ident:
+            conn.close()
+            raise sqlite3.DatabaseError(f"Unexpected application_id for {path.name}: {actual}")
+        return conn
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
@@ -164,11 +183,11 @@ def main(argv: list[str] | None = None) -> int:
     market_path = args.state_dir / "lighter_market.sqlite"
     with ExitStack() as stack:
         desk = (
-            stack.enter_context(closing(database(desk_path, DESK_ID, "", read_only=True)))
+            stack.enter_context(closing(_open_ro(desk_path, DESK_ID)))
             if local_path(desk_path).exists() else None
         )
         market = (
-            stack.enter_context(closing(database(market_path, MARKET_ID, "", read_only=True)))
+            stack.enter_context(closing(_open_ro(market_path, MARKET_ID)))
             if local_path(market_path).exists() else None
         )
         text = format_lighter_telegram(desk, market)

@@ -2,7 +2,7 @@
 Description=QuantCore focused Lighter Telegram digest schedule (4H)
 
 [Timer]
-OnCalendar=*-*-* 00,04,08,12,16,20:05:00 UTC
+OnCalendar=*-*-* 00,04,08,12,16,20:08:00 UTC
 Persistent=false
 Unit=quantcore-lighter-notify.service
 
