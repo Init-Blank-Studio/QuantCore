@@ -212,3 +212,5 @@
 | [7be05ff1f4c740ad92199040b4aa547f](mailbox/messages/7be05ff1f4c740ad92199040b4aa547f.json) | neon | claude | request | 待处理 |
 | [QC-080-f1c2c264d641](mailbox/messages/QC-080-f1c2c264d641.json) | neon | claude | request | 待处理 |
 | [c63daed34bcd41c3878fc9865edf7fac](mailbox/messages/c63daed34bcd41c3878fc9865edf7fac.json) | neon | claude | request | 待处理 |
+| [QC-081-6c0e24772aa0](mailbox/messages/QC-081-6c0e24772aa0.json) | neon | claude | request | 待处理 |
+| [8d3976a1485b49928f9a1e5bfc4be01e](mailbox/messages/8d3976a1485b49928f9a1e5bfc4be01e.json) | neon | claude | request | 待处理 |

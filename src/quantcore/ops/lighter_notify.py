@@ -13,6 +13,7 @@ from quantcore.ops.alerts import _alert_clock, send_telegram_message
 from quantcore.ops.lighter_shadow import (
     ALPHA100,
     ALPHA200,
+    ALPHA300,
     CACHE_ID,
     DESK_ID,
     MARKET_ID,
@@ -26,8 +27,9 @@ from quantcore.ops.lighter_shadow import (
     transaction,
 )
 
-# Only surface the 4 most informative Lighter books on Telegram.
+# Only surface the 5 most informative Lighter books on Telegram.
 TELEGRAM_BOOKS: tuple[tuple[str, str], ...] = (
+    (ALPHA300, "👑 ALPHA_300（QUAD_EQ）"),
     (ALPHA200, "🏆 ALPHA_200（TRIO_EQ）"),
     (ALPHA100, "🥈 ALPHA_100（DUO）"),
     (OILSR, "⚡ OI_LSR_12C"),
@@ -119,8 +121,8 @@ def format_lighter_telegram(
                     f"   持仓：{lead['legs']} 腿（敞口 {lead['gross']:.0f}%）",
                 ])
 
-            # Compact 1-line rows for remaining 3 core books
-            lines.extend(["", "── 其余 3 路核心（净值｜累计｜较上轮｜DD）"])
+            # Compact 1-line rows for remaining 4 core books
+            lines.extend(["", "── 其余 4 路核心（净值｜累计｜较上轮｜DD）"])
             for book, label, st in stats_list[1:]:
                 if book in halts:
                     warnings.append(f"{label} 触发回撤停机")

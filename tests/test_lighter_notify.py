@@ -42,6 +42,8 @@ def test_format_lighter_telegram_shows_only_4_core_books_and_handles_zero_bars(t
         card = ln.format_lighter_telegram(desk, market, now_ms=now)
 
     assert "🚀 Lighter 核心战报" in card
+    assert "ALPHA_300（QUAD_EQ）" in card
+    assert "其余 4 路核心" in card
     assert "ALPHA_200（TRIO_EQ）" in card
     assert "待首根 8H 开仓（00/08/16 UTC）" in card
     assert "ALPHA_100（DUO）" in card and "$1,015.05" in card and "+1.00%" in card
@@ -58,7 +60,7 @@ def test_format_lighter_telegram_flags_halt_and_staleness(tmp_path):
     with closing(_make_desk(tmp_path)) as desk, closing(_make_market(tmp_path)) as market:
         t2 = 1_797_600_000_000 + ls.BAR
         desk.execute("INSERT INTO book_halts VALUES (?,?,?,?,?)", (ls.OILSR, ls.STOPPED, t2, 1020.0, 600.0))
-        desk.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)", (ls.ALPHA200, t2, 1000.0, 1033.2, 2.33, 24, 0.5, 0))
+        desk.execute("INSERT INTO equity VALUES (?,?,?,?,?,?,?,?)", (ls.ALPHA300, t2, 1000.0, 1033.2, 2.33, 24, 0.5, 0))
         desk.commit()
         stale_now = t2 + 6 * 3600 * 1000
         card = ln.format_lighter_telegram(desk, market, now_ms=stale_now)

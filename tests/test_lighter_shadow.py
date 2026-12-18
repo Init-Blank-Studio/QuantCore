@@ -628,6 +628,7 @@ def test_four_book_database_upgrades_without_backfill_or_t0_reset(tmp_path, publ
             old.setattr(ls, "super5_net_targets", lambda *args: None)
             old.setattr(ls, "alpha100_plan", lambda *args: None)
             old.setattr(ls, "alpha200_plan", lambda *args, **kwargs: None)
+            old.setattr(ls, "alpha300_plan", lambda *args, **kwargs: None)
             for end in (END, END + ls.BAR):
                 public.end = end
                 assert ls.step(desk, cache, ls.Lighter(http, public.clock), end) == "stepped"
@@ -987,3 +988,35 @@ def test_alpha200_dd_governor_dynamic_gross_and_l2_filter(state):
     assert ls.book_is_liquid(deep_ok) is True
     assert ls.book_is_liquid(wide_bad) is False
     assert ls.book_is_liquid(thin_bad) is False
+
+
+def test_alpha300_quad_whale_fade_math_l2_filter_and_skip(public, state):
+    desk, _, cache = state
+    whale_map = {
+        f"ALT{idx:02d}-USDT": [(END - (44 - d) * ls.BAR, 0.8 + 0.08 * idx) for d in range(44)]
+        for idx in range(20)
+    }
+    base_w = ls.whale_fade_top40_targets(whale_map, top_k=8)
+    assert base_w is not None and len(base_w) == 16
+    assert abs(sum(abs(v) for v in base_w.values()) - 1.0) < 1e-9
+    assert abs(sum(base_w.values())) < 1e-9
+    # Fading crowded whale longs: highest ratio (ALT19) must be short, lowest (ALT00) must be long
+    assert base_w["ALT19-USDT"] < 0 and base_w["ALT00-USDT"] > 0
+
+    # L2 filter skips wide/illiquid altcoins and backfills next ranked coins
+    filt_w = ls.whale_fade_top40_targets(
+        whale_map, top_k=8, liquid_check=lambda s: s not in {"ALT00-USDT", "ALT19-USDT"},
+    )
+    assert filt_w is not None and len(filt_w) == 16
+    assert "ALT00-USDT" not in filt_w and "ALT19-USDT" not in filt_w
+    assert "ALT01-USDT" in filt_w and "ALT18-USDT" in filt_w
+
+    # Skip cleanly when below minimum pool (16)
+    assert ls.whale_fade_top40_targets(dict(list(whale_map.items())[:10])) is None
+
+    # End-to-end step(): skips cleanly without breaking any other book
+    with closing(source(public).http) as http:
+        assert ls.step(desk, cache, ls.Lighter(http, public.clock), END) == "stepped"
+        ev = desk.execute("SELECT * FROM events WHERE kind='alpha300_skip' ORDER BY ends DESC LIMIT 1").fetchone()
+        assert ev is not None
+    assert ls.DD_KILL[ls.ALPHA300] == ls.Decimal("0.29850000000000000")

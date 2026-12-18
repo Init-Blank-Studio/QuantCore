@@ -29,6 +29,7 @@ BASE = "https://mainnet.zklighter.elliot.ai/api/v1/"
 BINANCE_FAPI_KLINES = "https://fapi.binance.com/fapi/v1/klines"
 BINANCE_FAPI_LSR = "https://fapi.binance.com/futures/data/globalLongShortAccountRatio"
 BINANCE_FAPI_OI = "https://fapi.binance.com/futures/data/openInterestHist"
+BINANCE_FAPI_WHALE_POS = "https://fapi.binance.com/futures/data/topLongShortPositionRatio"
 ENDPOINTS = frozenset(("orderBookDetails", "funding-rates", "orderBookOrders",
                        "candles", "fundings"))
 ROOT = Path(__file__).resolve().parents[3]
@@ -66,9 +67,10 @@ OILSR = "LIGHTER_OI_LSR_12C"
 SUPER5 = "LIGHTER_SUPER_5_NET"
 ALPHA100 = "LIGHTER_ALPHA_100"
 ALPHA200 = "LIGHTER_ALPHA_200"
+ALPHA300 = "LIGHTER_ALPHA_300"
 RETIRED_BOOKS = frozenset({SQUEEZE, N40, FCT, FAST, SUPER5})
-ACTIVE_BOOKS = (ALPHA200, ALPHA100, OILSR, TAKER, S2D)
-GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045, OILSR: .045, SUPER5: .025, ALPHA100: .03, ALPHA200: .03}
+ACTIVE_BOOKS = (ALPHA300, ALPHA200, ALPHA100, OILSR, TAKER, S2D)
+GATES = {S2D: .06, FAST: .06, SQUEEZE: 0., N40: .045, FCT: .06, TAKER: .045, OILSR: .045, SUPER5: .025, ALPHA100: .03, ALPHA200: .03, ALPHA300: .03}
 DD_KILL = {
     S2D: Decimal("0.23173916401697692"),
     FAST: Decimal("0.42873784083981786"),
@@ -80,6 +82,7 @@ DD_KILL = {
     SUPER5: Decimal("0.40000000000000000"),
     ALPHA100: Decimal("0.29223618328005496"),
     ALPHA200: Decimal("0.27750000000000000"),
+    ALPHA300: Decimal("0.29850000000000000"),
 }
 ADDON_T0 = {
     FCT: ("fct_t0", "T0_FCT"),
@@ -88,6 +91,7 @@ ADDON_T0 = {
     SUPER5: ("super5_t0", "T0_SUPER5"),
     ALPHA100: ("alpha100_t0", "T0_ALPHA100"),
     ALPHA200: ("alpha200_t0", "T0_ALPHA200"),
+    ALPHA300: ("alpha300_t0", "T0_ALPHA300"),
 }
 SUPER5_SLEEVES = (S2D, N40, FCT, TAKER, OILSR)
 SUPER5_TARGET_GROSS = 2.0
@@ -105,6 +109,7 @@ ALPHA200_TOP_K = 8
 ALPHA200_MIN_POOL = 16
 ALPHA200_MAX_ALT_SPREAD_BPS = 12.0
 ALPHA200_MAX_ALT_IMPACT_BPS = 8.0
+ALPHA300_WHALE_BARS = 42
 BARS_PER_YEAR = 365 * 6
 TAKER_WINDOW_DAYS = 14
 TAKER_VOL_DAYS = 30
@@ -424,6 +429,30 @@ class Lighter:
                 return None
             c_now, c_prev = closes[-1][1], closes[-(ALPHA200_OI_BARS + 1)][1]
             return c_now / c_prev - 1.0 if c_prev > EPS else None
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
+            return None
+
+    def binance_whale_pos_4h(self, symbol, end):
+        """Read-only public Binance USD-M 4H top-trader position L/S ratio strictly < end."""
+        binance_sym = symbol.removesuffix("-USDT") + "USDT"
+        if self.interval > 0:
+            time.sleep(TAKER_INTERVAL)
+        try:
+            resp = self.http.get(
+                BINANCE_FAPI_WHALE_POS,
+                params={"symbol": binance_sym, "period": "4h", "endTime": end - 1, "limit": 48},
+            )
+            if resp.status_code == 400:
+                return None
+            resp.raise_for_status()
+            rows = resp.json()
+            if not isinstance(rows, list):
+                return None
+            out = sorted(
+                (int(row["timestamp"]), number(row["longShortRatio"], positive=True))
+                for row in rows if int(row["timestamp"]) < end
+            )
+            return out if len(out) >= 36 else None
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, MarketUnavailable):
             return None
 
@@ -1098,9 +1127,9 @@ def dd_governor_mult(dd_now: float) -> float:
     return 1.0 - (dd_now - 0.08) / 0.10 * 0.55
 
 
-def alpha200_dynamic_gross(db) -> float:
-    """Causal 20D realized vol-target (VT35) + smooth drawdown governor for LIGHTER_ALPHA_200."""
-    rows = db.execute("SELECT equity, gross FROM equity WHERE book=? ORDER BY ends", (ALPHA200,)).fetchall()
+def alpha200_dynamic_gross(db, book=ALPHA200) -> float:
+    """Causal 20D realized vol-target (VT35) + smooth drawdown governor."""
+    rows = db.execute("SELECT equity, gross FROM equity WHERE book=? ORDER BY ends", (book,)).fetchall()
     if not rows:
         return ALPHA200_WARMUP_GROSS
     equities = [float(r["equity"]) for r in rows]
@@ -1198,7 +1227,7 @@ def oi_lsr_top40_3d_targets(metrics_by_symbol, ret3d_by_symbol, top_k=ALPHA200_T
     return weights
 
 
-def alpha200_plan(db, source, catalog, core, targets, positions, end, *, prefetched_books=None):
+def alpha200_plan(db, source, catalog, core, targets, positions, end, *, prefetched_books=None, shared_ctx=None):
     """QC-080 hardened Book #10 (TRIO_LOWTO VT35+DDGOV + L2 liquidity gate)."""
     oi_fetcher = getattr(source, "binance_oi_lsr_4h", None)
     ret_fetcher = getattr(source, "binance_4h_ret3d", None)
@@ -1279,6 +1308,10 @@ def alpha200_plan(db, source, catalog, core, targets, positions, end, *, prefetc
         db.execute("INSERT OR REPLACE INTO events VALUES (?, 'alpha200_liq_filter', ?)", (
             end, ",".join(sorted(set(filtered_alts))),
         ))
+    if shared_ctx is not None:
+        shared_ctx["pool"] = pool
+        shared_ctx["oi_c12_leg"] = oi_c12_leg
+        shared_ctx["oi_t40_leg"] = oi_t40_leg
     if oi_c12_leg is None or oi_t40_leg is None:
         db.execute("INSERT INTO events VALUES (?, 'alpha200_skip', ?)", (
             end, f"OI sleeves below min pool (c12={'ok' if oi_c12_leg else 'miss'}, t40={'ok' if oi_t40_leg else 'miss'}, m={len(metrics)})",
@@ -1294,6 +1327,8 @@ def alpha200_plan(db, source, catalog, core, targets, positions, end, *, prefetc
             for sym, pos in positions[TAKER].items()
             if sym in catalog and catalog[sym].taker == COMMISSION
         }
+    if shared_ctx is not None:
+        shared_ctx["taker_leg"] = taker_leg
     sleeves = [oi_c12_leg, oi_t40_leg] + ([taker_leg] if taker_leg else [])
     net = defaultdict(float)
     w_s = 1.0 / len(sleeves)
@@ -1303,7 +1338,120 @@ def alpha200_plan(db, source, catalog, core, targets, positions, end, *, prefetc
     gross = math.fsum(abs(v) for v in net.values())
     if gross <= EPS:
         return {}
-    target_gross = alpha200_dynamic_gross(db)
+    target_gross = alpha200_dynamic_gross(db, book=ALPHA200)
+    scale = min(target_gross / gross, ALPHA200_MAX_GROSS / gross)
+    return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
+
+
+def whale_fade_top40_targets(whale_by_symbol, top_k=ALPHA200_TOP_K, liquid_check=None):
+    """QC-080/081 WHALE_FADE_TOP40_8H_7D: rank(-mean(top_trader_pos_lsr_7d)), 8L/8S, 1.0x gross."""
+    neg_whale = {}
+    for sym, rows in whale_by_symbol.items():
+        if len(rows) < 36:
+            continue
+        win = rows[-ALPHA300_WHALE_BARS:]
+        whale_mean = math.fsum(v for _, v in win) / len(win)
+        neg_whale[sym] = -whale_mean
+    if len(neg_whale) < ALPHA200_MIN_POOL:
+        return None
+    score = pd.Series(neg_whale).rank(pct=True).dropna()
+    if len(score) < ALPHA200_MIN_POOL:
+        return None
+    ordered = sorted(score.index, key=lambda s: (float(score[s]), s))
+
+    def _pick(candidates):
+        picked = []
+        for sym in candidates:
+            if liquid_check is not None and sym not in CORE and not liquid_check(sym):
+                continue
+            picked.append(sym)
+            if len(picked) >= top_k:
+                break
+        return picked
+
+    shorts = _pick(ordered)
+    longs = _pick(reversed(ordered))
+    long_set = set(longs)
+    shorts = [s for s in shorts if s not in long_set]
+    k = min(len(shorts), len(longs))
+    if k < 1:
+        return None
+    per_leg = 0.5 / k
+    weights = {sym: -per_leg for sym in shorts[:k]}
+    weights.update({sym: per_leg for sym in longs[:k]})
+    return weights
+
+
+def alpha300_plan(db, source, catalog, core, targets, positions, end, *, prefetched_books=None, shared_ctx=None):
+    """QC-081 Book #11 (QUAD_WHALE_FADE VT35+DDGOV + L2 liquidity gate)."""
+    whale_fetcher = getattr(source, "binance_whale_pos_4h", None)
+    if whale_fetcher is None:
+        db.execute("INSERT INTO events VALUES (?, 'alpha300_skip', ?)", (
+            end, "Binance public 4H whale position ratio fetcher unavailable",
+        ))
+        return None
+
+    ctx = shared_ctx if shared_ctx is not None else {}
+    oi_c12_leg = ctx.get("oi_c12_leg")
+    oi_t40_leg = ctx.get("oi_t40_leg")
+    pool = ctx.get("pool")
+    taker_leg = ctx.get("taker_leg")
+
+    if oi_c12_leg is None or oi_t40_leg is None or not pool:
+        db.execute("INSERT INTO events VALUES (?, 'alpha300_skip', ?)", (
+            end, f"Missing shared OI sleeves (c12={'ok' if oi_c12_leg else 'miss'}, t40={'ok' if oi_t40_leg else 'miss'})",
+        ))
+        return None
+
+    whale_by_symbol = {}
+    for sym in pool:
+        rows = whale_fetcher(sym, end)
+        if rows is not None:
+            whale_by_symbol[sym] = rows
+
+    filtered_alts = []
+
+    def _liquid_check(sym):
+        if sym not in catalog:
+            return False
+        try:
+            if prefetched_books is not None and sym in prefetched_books:
+                bk = prefetched_books[sym]
+            else:
+                bk = source.book(catalog[sym])
+                if prefetched_books is not None:
+                    prefetched_books[sym] = bk
+        except INVALID_INPUT:
+            filtered_alts.append(sym)
+            return False
+        ok = book_is_liquid(bk)
+        if not ok:
+            filtered_alts.append(sym)
+        return ok
+
+    whale_leg = whale_fade_top40_targets(whale_by_symbol, top_k=ALPHA200_TOP_K, liquid_check=_liquid_check)
+    if filtered_alts:
+        db.execute("INSERT OR REPLACE INTO events VALUES (?, 'alpha300_liq_filter', ?)", (
+            end, ",".join(sorted(set(filtered_alts))),
+        ))
+    if whale_leg is None:
+        db.execute("INSERT INTO events VALUES (?, 'alpha300_skip', ?)", (
+            end, f"Whale-fade sleeve below min pool ({len(whale_by_symbol)}/{ALPHA200_MIN_POOL})",
+        ))
+        return None
+
+    if taker_leg is None and targets.get(TAKER) is not None:
+        taker_leg = targets.get(TAKER)
+    sleeves = [oi_c12_leg, oi_t40_leg, whale_leg] + ([taker_leg] if taker_leg else [])
+    net = defaultdict(float)
+    w_s = 1.0 / len(sleeves)
+    for sl in sleeves:
+        for sym, wt in sl.items():
+            net[sym] += w_s * wt
+    gross = math.fsum(abs(v) for v in net.values())
+    if gross <= EPS:
+        return {}
+    target_gross = alpha200_dynamic_gross(db, book=ALPHA300)
     scale = min(target_gross / gross, ALPHA200_MAX_GROSS / gross)
     return {sym: wt * scale for sym, wt in net.items() if abs(wt * scale) > EPS}
 
@@ -1497,9 +1645,16 @@ def advance(db, cache, source, end, last, *, retired=()):
     if end % (2 * BAR) == 0 and ALPHA100 not in active_stopped:
         targets[ALPHA100] = alpha100_plan(db, source, core, targets, positions, end)
     prefetched_books = {}
+    shared_ctx = {}
     if end % (2 * BAR) == 0 and ALPHA200 not in active_stopped:
         targets[ALPHA200] = alpha200_plan(
-            db, source, catalog, core, targets, positions, end, prefetched_books=prefetched_books,
+            db, source, catalog, core, targets, positions, end,
+            prefetched_books=prefetched_books, shared_ctx=shared_ctx,
+        )
+    if end % (2 * BAR) == 0 and ALPHA300 not in active_stopped:
+        targets[ALPHA300] = alpha300_plan(
+            db, source, catalog, core, targets, positions, end,
+            prefetched_books=prefetched_books, shared_ctx=shared_ctx,
         )
 
     retired_flattens = []
